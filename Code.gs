@@ -35,6 +35,9 @@
  *                      tab), bhatta, adjustments, advances, Pay salary,
  *                      brought forward; vehicle costs add running costs;
  *                      the party "Expense" is renamed Deduction by party
+ *                      Summary > Profit (owner): one month by vehicle,
+ *                      income − running, fixed and office costs, with
+ *                      "check before you trust" list and last 6 months
  *   v3.15 22-Nov-2026  New trip boxes in loading order: Date, Vehicle,
  *                      Driver, From, To, Transporter, Party, Commodity,
  *                      Weight and Rate, Advance, Freight
@@ -1999,6 +2002,19 @@ textarea{height:64px}
 .acct{cursor:default}.acct .hd2 b{color:#1f4e78}
 .mnav{display:flex;gap:4px}.mnav button{height:28px;padding:0 10px;border:1px solid #c8ccd2;border-radius:14px;background:#fff;font-size:12px;color:#1f4e78}
 .xp{font-size:13px;color:#444}
+.cg{display:flex;flex-direction:column;gap:10px}
+.pnav{display:flex;align-items:center;justify-content:space-between;gap:8px}.pnav button{width:44px;height:38px;border:1px solid #c8ccd2;border-radius:8px;background:#fff;font-size:18px;color:#1f4e78}.pnav button:disabled{opacity:.35}.pnav b{font-size:16px}
+.psum .sumrow{font-size:14px;padding:4px 0}.psum .sumrow.tot{font-size:16px;color:#111}
+.chk{background:#fff3cd;border-radius:10px;padding:10px;font-size:13px;color:#5c4400}.chk b{font-size:14px}
+.chk .it{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid #f0dfa6}
+.chk button{height:32px;padding:0 10px;border:1px solid #c9a227;border-radius:8px;background:#fff;font-size:12px;color:#5c4400;white-space:nowrap}
+.vc{border:1px solid #e1e4e8;border-radius:10px;padding:10px;font-size:14px;cursor:pointer;display:flex;flex-direction:column;gap:3px}
+.vc .l1{display:flex;justify-content:space-between;gap:8px;align-items:baseline}.vc .l2{font-size:13px;color:#555}.vc .warn{font-size:12px;color:#7a5a00}
+.vc .det{border-top:1px solid #eee;margin-top:6px;padding-top:6px;cursor:default}
+.ph2{font-size:15px;font-weight:600}
+.ptw{overflow-x:auto}.ptbl{border-collapse:collapse;font-size:13px;width:100%}.ptbl th{background:#1f4e78;color:#fff;font-weight:600;text-align:right;padding:5px 6px;white-space:nowrap}.ptbl th:first-child,.ptbl td:first-child{text-align:left}.ptbl td{border-bottom:1px solid #e3e6ea;padding:5px 6px;white-space:nowrap;text-align:right}.ptbl tr.go{cursor:pointer}.ptbl tr.cur td{background:#f1f6fb;font-weight:600}
+.pbar{height:8px;border-radius:4px;background:#1f4e78;display:inline-block;vertical-align:middle}
+.muted{color:#888}
 </style></head><body><div class="w">
 <div class="top"><div class="bizrow"><div class="biz" id="biz"></div><div class="whoTxt" id="whoTxt"></div></div>
 <div class="nameBox" id="nameBox" style="display:none"><label>Who are you? (asked once on this phone)</label>
@@ -2078,6 +2094,8 @@ textarea{height:64px}
 
 <div class="view" id="v_summary"><div><div class="c" id="s_main">
 <div class="hd2"><h1>Summary</h1><div class="hbtns"><button type="button" class="more" id="s_print">Print / PDF</button><button type="button" class="more" id="s_refresh">Refresh</button></div></div>
+<div class="seg" id="s_mode" style="display:none"></div>
+<div class="cg" id="s_totBox">
 <div class="sub" id="s_printOut"></div>
 <div><label>Summary by</label><div class="seg" id="s_by"></div></div>
 <div><label id="s_whichLbl">Party</label><select id="s_which"></select></div>
@@ -2092,6 +2110,8 @@ textarea{height:64px}
 </div>
 <div class="h3" id="s_listTitle" style="font-weight:600;font-size:15px"></div>
 <div id="s_list"></div>
+</div>
+<div class="cg" id="s_pBox" style="display:none"></div>
 </div>
 <div id="s_stmt" class="c" style="display:none"></div>
 </div></div>
@@ -3125,6 +3145,211 @@ function seeTrips(type, name){
   go('trips'); window.scrollTo(0, 0);
 }
 
+/* ---------- profit (owner only): one month, by vehicle, from what is entered ---------- */
+// Income = freight of trips dated in the month (earned, paid or not) − deduction by party.
+// Costs = expenses entered (driver advance, salary paid and adjustments are not running costs)
+//       + driver salary for the days worked (+ adjustments) shared among his vehicles by trips + bhatta × trips
+//       + vehicle EMI. A driver with no trips that month goes under Office / general.
+// The month not yet over counts salary and EMI for the full month.
+var sMode = 'tot', pYm = '', pOpen = {};
+var HIRE = 'Lorry hire (market vehicle)';
+function pRs(n){ n = Math.round(n); return (n < 0 ? '−₹' : '₹') + inr(Math.abs(n)); }
+function pVehRec(v){ var k = norm('vehicle', v), r = null; (D.rec.vehicle || []).forEach(function(x){ if (norm('vehicle', x['Vehicle Number']) === k) r = x; }); return r; }
+// km per litre from fill to fill: km since the previous diesel of this vehicle ÷ litres of this fill.
+function pKmpl(vk, ym){
+  var all = D.exp.filter(function(e){ return e.type === 'Diesel' && +e.km > 0 && norm('vehicle', e.veh) === vk; }).sort(function(a, b){ return a.km - b.km; });
+  var km = 0, L = 0;
+  for (var i = 1; i < all.length; i++) if (String(all[i].date).slice(0, 7) === ym && +all[i].litres > 0) { km += all[i].km - all[i - 1].km; L += +all[i].litres; }
+  return L && km > 0 ? Math.round(km / L * 10) / 10 : 0;
+}
+function profitMonth(ym){
+  var mon = MONTHS[+ym.slice(5, 7) - 1], m1 = ym + '-01';
+  function inM(d){ return String(d).slice(0, 7) === ym; }
+  var V = {}, order = [], office = [], checks = [], o = { ym: ym, fr: 0, ded: 0, run: 0, fix: 0, off: 0, trips: 0, nf: 0, expN: 0, by: {} };
+  function veh(name){
+    var k = norm('vehicle', name) || '-';
+    if (!V[k]) { var r = pVehRec(name); V[k] = { k: k, v: name || 'No vehicle', market: !!(r && r['Ownership'] && r['Ownership'] !== 'Own'), trips: [], fr: 0, ded: 0, nf: 0, runBy: {}, runOrd: [], fix: [], R: 0, F: 0, diesel: 0, litres: 0, hire: 0 }; order.push(k); }
+    return V[k];
+  }
+  function by(t, a){ o.by[t] = (o.by[t] || 0) + a; }
+  D.trips.forEach(function(t){
+    if (!inM(t.date)) return;
+    var x = veh(t.vehicle); x.trips.push(t); o.trips++;
+    if (t.freight === '' || +t.freight <= 0) { x.nf++; o.nf++; } else x.fr += +t.freight;
+    x.ded += +t.expense || 0;
+  });
+  var oaDed = 0;
+  (D.onacc || []).forEach(function(p){ if (inM(p.date)) oaDed += +p.expense || 0; });
+  D.exp.forEach(function(e){
+    if (!inM(e.date) || isDrvMoney(e)) return;
+    var a = +e.amt || 0, t = e.type;
+    o.expN++; by(t, a);
+    if (!e.veh || e.veh === OFFICE) { office.push([t + (e.notes ? ' (' + e.notes + ')' : ''), a]); return; }
+    var x = veh(e.veh);
+    if (!(t in x.runBy)) { x.runBy[t] = 0; x.runOrd.push(t); }
+    x.runBy[t] += a; x.R += a;
+    if (t === 'Diesel') { x.diesel++; x.litres += +e.litres || 0; }
+    if (t === HIRE) x.hire++;
+  });
+  (D.rec.vehicle || []).forEach(function(r){
+    var emi = +r['Monthly EMI ₹'] || 0, ends = r['EMI Ends On'] || '';
+    if (!emi || (ends && ends < m1)) return;
+    var x = veh(r['Vehicle Number']); x.fix.push(['EMI', emi]); x.F += emi; by('EMI', emi);
+  });
+  (D.rec.driver || []).forEach(function(d){
+    var name = d['Driver Name'], s = salMonth(d, ym), sal = s.total, bh = +d['Bhatta ₹ per trip'] || 0;
+    D.exp.forEach(function(e){ if (e.type === 'Salary adjustment' && e.month === ym && sameName(e.drv, name)) sal += +e.amt || 0; });
+    var trips = D.trips.filter(function(t){ return inM(t.date) && drvList(t.driver).some(function(n){ return sameName(n, name); }); });
+    if (!trips.length) {
+      if (sal) {
+        office.push([name + ' salary (no trips in ' + mon + ')', sal]); by('Driver salary', sal);
+        if (!s.leaves.length) checks.push({ t: name + ': no trips in ' + mon + ', salary ' + pRs(sal) + ' is under Office / general. Was he on leave?', b: 'Open driver', f: function(){ pOpenDriver(name, ym); } });
+      }
+      return;
+    }
+    if (!salHist(name).length) checks.push({ t: name + ': no salary set, so his ' + nTrips(trips.length) + ' have no salary cost.', b: 'Set salary', f: function(){ pOpenDriver(name, ym); } });
+    var cnt = {}, ord = [];
+    trips.forEach(function(t){ var k = norm('vehicle', t.vehicle) || '-'; if (!(k in cnt)) { cnt[k] = 0; ord.push(t.vehicle); } cnt[k]++; });
+    ord.forEach(function(v){
+      var x = veh(v), n = cnt[norm('vehicle', v) || '-'], a = Math.round(sal * n / trips.length);
+      if (a) { x.fix.push([name + ' salary (' + n + ' of ' + nTrips(trips.length) + ')', a]); x.F += a; by('Driver salary', a); }
+      if (bh) { x.fix.push([name + ' bhatta ' + n + ' × ₹' + inr(bh), bh * n]); x.F += bh * n; by('Bhatta', bh * n); }
+    });
+  });
+  var vs = order.map(function(k){ var x = V[k]; x.inc = x.fr - x.ded; x.profit = x.inc - x.R - x.F; x.kmpl = pKmpl(k, ym); return x; });
+  vs.forEach(function(x){
+    o.fr += x.fr; o.ded += x.ded; o.run += x.R; o.fix += x.F;
+    if (!x.trips.length) return;
+    var last = x.trips.slice().sort(function(a, b){ return a.date < b.date ? 1 : -1; })[0];
+    if (x.market && !x.hire) { x.warn = 'Market vehicle: no lorry hire entered for ' + nTrips(x.trips.length) + '.'; checks.push({ t: x.v + ' (market vehicle): ' + nTrips(x.trips.length) + ' but no lorry hire entered.', b: '+ Expense', f: function(){ startExpense(last); } }); }
+    else if (!x.market && !x.diesel) { x.warn = 'No diesel entered for ' + nTrips(x.trips.length) + ': profit shown is too high.'; checks.push({ t: x.v + ': ' + nTrips(x.trips.length) + ' but no diesel entered.', b: '+ Expense', f: function(){ startExpense(last); } }); }
+  });
+  if (o.nf) checks.unshift({ t: nTrips(o.nf) + ' with no freight entered, so ' + (o.nf === 1 ? 'its' : 'their') + ' income is not counted.', b: 'Open trips', f: function(){ pOpenTrips(ym, '', 'Freight not entered'); } });
+  if (o.trips && !o.expN) checks.unshift({ t: 'No expenses entered for ' + mon + ': only EMI, salary and bhatta are counted.', b: '+ Expense', f: function(){ go('expense'); eSeg('add'); } });
+  o.ded += oaDed; o.oaDed = oaDed;
+  office.forEach(function(x){ o.off += x[1]; });
+  o.inc = o.fr - o.ded; o.cost = o.run + o.fix + o.off; o.profit = o.inc - o.cost;
+  o.veh = vs.sort(function(a, b){ return b.profit - a.profit; }); o.office = office; o.checks = checks;
+  return o;
+}
+function pOpenDriver(name, ym){
+  ML.driver = { q: name, sort: 'name', open: norm('driver', name) };
+  ACM[norm('party', name)] = { ym: ym, mode: '', edit: null };
+  go('driver'); window.scrollTo(0, 0);
+}
+function pOpenTrips(ym, veh, filter){
+  lBy = veh ? 'vehicle' : 'party'; lPickInit = veh ? norm('vehicle', veh) : ''; listFilter = filter || 'All'; listLimit = 50;
+  $('l_from').value = ym + '-01'; $('l_to').value = ym + '-' + pad2(daysIn(ym)); $('l_q').value = ''; $('l_which').value = '';
+  go('trips'); window.scrollTo(0, 0);
+}
+function pOpenExp(ym, veh){
+  var cur = D.today.slice(0, 7);
+  EF.veh = veh; EF.type = ''; EF.range = ym === cur ? 'This month' : ym === ymAdd(cur, -1) ? 'Last month' : 'Any date'; eTab = 'list';
+  go('expense'); window.scrollTo(0, 0);
+}
+function pRow(box, l, r, cls, rcls){ var e = el('div', 'sumrow' + (cls ? ' ' + cls : '')); e.appendChild(el('span', '', l)); e.appendChild(el('span', rcls || '', r)); box.appendChild(e); }
+function renderProfit(){
+  var box = $('s_pBox'), cur = D.today.slice(0, 7);
+  if (!pYm || pYm > cur) pYm = cur;
+  var ym = pYm, o = profitMonth(ym), mon = MONTHS[+ym.slice(5, 7) - 1];
+  box.innerHTML = '';
+  var nav = el('div', 'pnav'), pv = el('button', '', '‹'), nx = el('button', '', '›');
+  pv.type = nx.type = 'button';
+  pv.onclick = function(){ pYm = ymAdd(ym, -1); pOpen = {}; renderProfit(); };
+  nx.onclick = function(){ pYm = ymAdd(ym, 1); pOpen = {}; renderProfit(); };
+  nx.disabled = ym >= cur;
+  nav.appendChild(pv); nav.appendChild(el('b', '', ymLabel(ym))); nav.appendChild(nx); box.appendChild(nav);
+  if (ym === cur) box.appendChild(el('div', 'note', 'Month not over (till ' + fmtShort(D.today) + '). Salary and EMI are counted for the full month, so the profit will go up as more trips are added.'));
+
+  var top = el('div', 'psum');
+  pRow(top, 'Freight earned (' + nTrips(o.trips) + ')', pRs(o.fr));
+  pRow(top, '− Deduction by party', pRs(-o.ded));
+  pRow(top, 'Income', pRs(o.inc), 'sub2');
+  pRow(top, '− Running costs (diesel, toll, repair…)', pRs(-o.run));
+  pRow(top, '− Fixed costs (EMI, driver salary, bhatta)', pRs(-o.fix));
+  pRow(top, '− Office / general', pRs(-o.off));
+  pRow(top, 'Profit', pRs(o.profit), 'tot', o.profit < 0 ? 'minus' : 'plus');
+  if (o.inc > 0) pRow(top, 'Profit on income', Math.round(o.profit / o.inc * 100) + '%', 'sub2');
+  box.appendChild(top);
+  var recd = 0, pend = 0;
+  D.trips.forEach(function(t){ (t.pays || []).forEach(function(p){ if (String(p.date).slice(0, 7) === ym) recd += +p.amount || 0; }); });
+  (D.onacc || []).forEach(function(p){ if (String(p.date).slice(0, 7) === ym) recd += +p.amount || 0; });
+  Object.keys(D.pending || {}).forEach(function(k){ if (D.pending[k] > 0) pend += D.pending[k]; });
+  box.appendChild(el('div', 'fhint', 'Freight counts in the month of the trip date, whether the party has paid or not. Money received in ' + mon + ': ' + pRs(recd) + ' · pending from parties today: ' + pRs(pend) + '. Driver advances are not costs; what the driver spends from them is.'));
+
+  if (o.checks.length) {
+    var ck = el('div', 'chk'); ck.appendChild(el('b', '', '⚠ Check before you trust this profit (' + o.checks.length + ')'));
+    o.checks.forEach(function(c){ var it = el('div', 'it'); it.appendChild(el('span', '', c.t)); var b = el('button', '', c.b); b.type = 'button'; b.onclick = c.f; it.appendChild(b); ck.appendChild(it); });
+    box.appendChild(ck);
+  } else if (o.trips) box.appendChild(el('div', 'info', '✓ No missing entries found for ' + ymLabel(ym) + '.'));
+
+  if (o.veh.length) box.appendChild(el('div', 'ph2', 'By vehicle'));
+  o.veh.forEach(function(x){
+    var card = el('div', 'vc'), l1 = el('div', 'l1');
+    l1.appendChild(el('b', '', x.v)); l1.appendChild(el('b', x.profit < 0 ? 'minus' : 'plus', pRs(x.profit))); card.appendChild(l1);
+    card.appendChild(el('div', 'l2', nTrips(x.trips.length) + ' · ' + (x.market ? 'Market vehicle' : 'Own') + ' · freight ' + pRs(x.fr) + ' · costs ' + pRs(x.R + x.F) + (x.kmpl ? ' · ' + x.kmpl + ' km/l' : '')));
+    if (x.warn) card.appendChild(el('div', 'warn', '⚠ ' + x.warn));
+    if (pOpen[x.k]) {
+      var dt = el('div', 'det');
+      pRow(dt, 'Freight (' + nTrips(x.trips.length) + (x.nf ? ', ' + x.nf + ' without freight' : '') + ')', pRs(x.fr));
+      if (x.ded) pRow(dt, '− Deduction by party', pRs(-x.ded));
+      pRow(dt, 'Running costs', pRs(-x.R));
+      x.runOrd.forEach(function(t){ pRow(dt, t + (t === 'Diesel' && x.litres ? ' (' + qty(x.litres) + ' L)' : ''), pRs(x.runBy[t]), 'sub2'); });
+      if (x.fix.length) { pRow(dt, 'Fixed costs', pRs(-x.F)); x.fix.forEach(function(r){ pRow(dt, r[0], pRs(r[1]), 'sub2'); }); }
+      pRow(dt, 'Profit', pRs(x.profit), 'tot', x.profit < 0 ? 'minus' : 'plus');
+      if (x.trips.length) pRow(dt, 'Per trip', pRs(x.profit / x.trips.length), 'sub2');
+      var bb = el('div', 'abtn'), b1 = el('button', '', 'See trips'), b2 = el('button', '', 'See expenses');
+      b1.type = b2.type = 'button';
+      b1.onclick = function(){ pOpenTrips(ym, x.v, 'All'); };
+      b2.onclick = function(){ pOpenExp(ym, x.v); };
+      if (x.trips.length) bb.appendChild(b1);
+      bb.appendChild(b2); dt.appendChild(bb);
+      dt.onclick = function(ev){ ev.stopPropagation(); };
+      card.appendChild(dt);
+    }
+    card.onclick = function(){ pOpen[x.k] = !pOpen[x.k]; renderProfit(); };
+    box.appendChild(card);
+  });
+  if (o.office.length) {
+    var oc = el('div', 'vc'), ol = el('div', 'l1');
+    oc.style.cursor = 'default';
+    ol.appendChild(el('b', '', 'Office / general')); ol.appendChild(el('b', 'minus', pRs(-o.off))); oc.appendChild(ol);
+    oc.appendChild(el('div', 'l2', 'Costs not tied to one vehicle'));
+    o.office.forEach(function(r){ pRow(oc, r[0], pRs(r[1]), 'sub2'); });
+    box.appendChild(oc);
+  }
+
+  var list = Object.keys(o.by).map(function(k){ return [k, o.by[k]]; }).filter(function(r){ return r[1]; }).sort(function(a, b){ return b[1] - a[1]; });
+  if (list.length) {
+    box.appendChild(el('div', 'ph2', 'Where the money went'));
+    var mx = Math.max.apply(null, list.map(function(r){ return Math.abs(r[1]); })) || 1;
+    var tw = el('div', 'ptw'), tb = el('table', 'ptbl'), hr = el('tr');
+    ['Cost', '₹', '% of income', ''].forEach(function(h){ hr.appendChild(el('th', '', h)); }); tb.appendChild(hr);
+    list.forEach(function(r){
+      var tr = el('tr'); tr.appendChild(el('td', '', r[0])); tr.appendChild(el('td', '', inr(Math.round(r[1]))));
+      tr.appendChild(el('td', '', o.inc > 0 ? Math.round(r[1] / o.inc * 100) + '%' : '–'));
+      var td = el('td'), bar = el('span', 'pbar'); bar.style.width = Math.max(3, Math.round(Math.abs(r[1]) / mx * 70)) + 'px'; td.appendChild(bar); tr.appendChild(td);
+      tb.appendChild(tr);
+    });
+    tw.appendChild(tb); box.appendChild(tw);
+  }
+
+  box.appendChild(el('div', 'ph2', 'Last 6 months'));
+  var tw2 = el('div', 'ptw'), t2 = el('table', 'ptbl'), h2 = el('tr');
+  ['Month', 'Income', 'Costs', 'Profit'].forEach(function(h){ h2.appendChild(el('th', '', h)); }); t2.appendChild(h2);
+  for (var i = 5; i >= 0; i--) (function(m){
+    var q = m === ym ? o : profitMonth(m), tr = el('tr', m === ym ? 'cur' : 'go');
+    tr.appendChild(el('td', '', MONTHS[+m.slice(5, 7) - 1] + ' ' + m.slice(2, 4) + (m === cur ? ' (so far)' : '')));
+    tr.appendChild(el('td', '', inr(Math.round(q.inc))));
+    if (!q.expN) { var td = el('td', 'muted', 'no expenses entered'); td.colSpan = 2; tr.appendChild(td); }
+    else { tr.appendChild(el('td', '', inr(Math.round(q.cost)))); tr.appendChild(el('td', q.profit < 0 ? 'minus' : 'plus', (q.profit < 0 ? '−' : '') + inr(Math.abs(Math.round(q.profit))))); }
+    if (m !== ym) tr.onclick = function(){ pYm = m; pOpen = {}; renderProfit(); window.scrollTo(0, 0); };
+    t2.appendChild(tr);
+  })(ymAdd(ym, -i));
+  tw2.appendChild(t2); box.appendChild(tw2);
+  box.appendChild(el('div', 'fhint', 'Income = freight − deduction by party. A month with no expenses entered shows only income, never a made-up profit. Tap a month to open it.'));
+}
+
 /* ---------- summary (totals with filters) ---------- */
 var SBY = [['party','Party','parties'],['driver','Driver','drivers'],['vehicle','Vehicle','vehicles'],['transporter','Transporter','transporters']];
 var SDATES = ['Last 7 days', 'Last 30 days', 'This month', 'Last month', 'Any date'];
@@ -3138,6 +3363,11 @@ function sRange(f){
 }
 function sName(t){ return sBy === 'transporter' ? (t.transporter || 'Self / Own vehicle') : t[sBy]; }
 function sKey(v){ return sBy === 'vehicle' ? norm('vehicle', v) : norm('party', v); }
+[['tot', 'Totals'], ['profit', 'Profit']].forEach(function(x){
+  var b = document.createElement('button'); b.type = 'button'; b.dataset.m = x[0]; b.textContent = x[1];
+  b.onclick = function(){ sMode = x[0]; renderSummary(); };
+  $('s_mode').appendChild(b);
+});
 SBY.forEach(function(x){
   var b = document.createElement('button'); b.type = 'button'; b.dataset.k = x[0]; b.textContent = x[1];
   b.onclick = function(){ sBy = x[0]; $('s_which').value = ''; renderSummary(); };
@@ -3154,6 +3384,13 @@ $('s_refresh').onclick = function(){ fullReload($('s_refresh')); };
 function kpi(label, value, main){ var k = el('div', 'kpi' + (main ? ' main' : '')); k.appendChild(el('span', '', label)); k.appendChild(el('b', '', value)); return k; }
 function renderSummary(){
   if (!$('s_by').children.length) return;
+  if (!D.email) sMode = 'tot';
+  $('s_mode').style.display = D.email ? 'flex' : 'none';
+  Array.prototype.forEach.call($('s_mode').children, function(x){ x.className = x.dataset.m === sMode ? 'on' : ''; });
+  $('s_totBox').style.display = sMode === 'tot' ? 'flex' : 'none';
+  $('s_pBox').style.display = sMode === 'profit' ? 'flex' : 'none';
+  $('s_print').style.display = sMode === 'tot' ? '' : 'none';
+  if (sMode === 'profit') { renderProfit(); return; }
   var sb = SBY.filter(function(x){ return x[0] === sBy; })[0], lbl = sb[1];
   Array.prototype.forEach.call($('s_by').children, function(x){ x.className = x.dataset.k === sBy ? 'on' : ''; });
   $('s_whichLbl').textContent = lbl;
