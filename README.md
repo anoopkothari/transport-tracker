@@ -29,6 +29,7 @@ Trips were tracked in a notebook and payments from memory. The goal was somethin
 **Clean data**
 - Duplicate check ignores capital letters (Deepak = DEEPAK = deepak) and warns on similar names ("Did you mean…?") and repeat trips or payments.
 - A trip or payment dated after today shows a warning under the date and asks "Save it with this date?" before saving, so a wrong future date is caught.
+- **Who entered it:** each phone asks "Who are you?" once, from the names in the **Staff** tab (the owner, signed in to Google, is never asked). Give a person a **PIN** in the Staff tab and that phone must enter it once; every save is checked against the sheet, 5 wrong PINs lock that name for 15 minutes, and changing or deleting a PIN stops that person from saving. Each trip and payment records Entered By and Updated By.
 - Names saved in proper case ("Sharma Traders"); vehicle numbers in ALL CAPS.
 - Missing master entries created automatically from trips.
 - Every record stores who entered it and who last changed it.
@@ -177,7 +178,7 @@ Open the form link and use the **Party**, **Vehicle**, **Driver** and **Transpor
 
 **Updating to a new version:** paste the new code, Save, then **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**, and reload the sheet. Check the version in the 🚚 Transport menu (last item) and at the top of the phone forms.
 
-> **Privacy note:** anyone with the web app link can enter data, so share it only with your own staff.
+> **Privacy note:** anyone with the web app link can enter data, so share it only with your own staff. Add each staff member to the **Staff** tab with a PIN, so only they can save under their name.
 
 ## How it is built
 

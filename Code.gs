@@ -13,7 +13,9 @@
  *   v3.16 04-Dec-2026  Future date warning: a trip or payment dated after
  *                      today shows a warning and asks before saving;
  *                      "Who are you?" lists only the Staff tab names
- *                      (drivers no longer listed)
+ *                      (drivers no longer listed); staff PIN: the owner
+ *                      sets a PIN per person in the Staff tab, the phone
+ *                      asks it once and every save is checked
  *   v3.15 22-Nov-2026  New trip boxes in loading order: Date, Vehicle,
  *                      Driver, From, To, Transporter, Party, Commodity,
  *                      Weight and Rate, Advance, Freight
@@ -642,7 +644,7 @@ const PAY_HEADERS = ['Timestamp', 'Payment Date', 'Party Name', 'Amount Received
   'Reference / Trip Details', 'Notes', 'Payment ID', 'Trip ID', 'Expense', 'Updated On', 'Entered By', 'Updated By'];
 const LOC_HEADERS = ['Location', 'Added On'];
 const COM_HEADERS = ['Commodity', 'Added On'];
-const STAFF_HEADERS = ['Name', 'Phone', 'Notes'];   // office staff who use the forms (drivers come from Driver master)
+const STAFF_HEADERS = ['Name', 'Phone', 'Notes', 'PIN'];   // office staff who use the forms (drivers come from Driver master)
 const HEADER_RENAMES = { 'Weight (Tons)': 'Weight (Quintal)', 'Capacity (Tons)': 'Capacity (Quintal)' };
 const PAY_MODES = ['Cash', 'UPI', 'Bank Transfer (NEFT/RTGS/IMPS)', 'Cheque', 'Other'];
 
@@ -822,6 +824,47 @@ function ymd_(v) {
 // transporter, commodity and place names. Vehicle numbers use normVehicle_ (ALL CAPS, no spaces).
 // Who saved a record: the name typed once on the phone, plus the Google email when Google gives it
 // (with the form open to "Anyone", that is only for the sheet owner).
+// Staff tab as { key: { name, pin } }. The first time, adds the PIN column as plain text (keeps a leading 0).
+function staffMap_() {
+  if (!prop_('STAFF_PIN')) {
+    const sh = getSheet_(S.STAFF);
+    const head = ensureHeaders_(sh, STAFF_HEADERS);
+    sh.getRange(1, head.indexOf('PIN') + 1, sh.getMaxRows(), 1).setNumberFormat('@');
+    PropertiesService.getScriptProperties().setProperty('STAFF_PIN', '1');
+  }
+  const m = {};
+  readTable_(S.STAFF).forEach(r => {
+    const n = properCase_(r['Name']);
+    if (n) m[key_(n)] = { name: n, pin: str_(r['PIN']) };
+  });
+  return m;
+}
+
+// Checked before every save. The owner (Google email) is never checked. Staff: the name must be in the
+// Staff tab, and if that name has a PIN the PIN must match. 5 wrong PINs lock the name for 15 minutes.
+const PIN_ERR = 'PIN check: ';
+function pinNorm_(p) { return str_(p).replace(/\s/g, '').replace(/^0+(?=\d)/, ''); }
+function checkWho_(d) {
+  if (userEmail_()) return;
+  const staff = staffMap_();
+  if (!Object.keys(staff).length) return;          // no Staff list yet: names are typed, nothing to check
+  const raw = str_(d && d.by);
+  if (!raw) throw new Error(PIN_ERR + 'Choose your name at the top first.');
+  const st = staff[key_(properCase_(raw))];
+  if (!st) throw new Error(PIN_ERR + raw + ' is not in the Staff list. Choose your name again.');
+  if (!st.pin) return;
+  const cache = CacheService.getScriptCache(), ck = 'pinfail_' + key_(st.name);
+  const fails = +(cache.get(ck) || 0);
+  if (fails >= 5) throw new Error(PIN_ERR + 'Too many wrong PINs for ' + st.name + '. Try again after 15 minutes.');
+  if (pinNorm_(d.pin) !== pinNorm_(st.pin)) {
+    cache.put(ck, String(fails + 1), 900);
+    throw new Error(PIN_ERR + 'Wrong PIN for ' + st.name + '. Enter your PIN again.');
+  }
+  cache.remove(ck);
+}
+// Called by "Who are you?" → Save on the phone.
+function checkStaff(name, pin) { checkWho_({ by: name, pin: pin }); return true; }
+
 function who_(d) {
   const raw = str_(d && d.by);
   const name = raw && raw.indexOf('@') < 0 ? properCase_(raw) : '';
@@ -883,6 +926,7 @@ function appData_(start) {
   const locs = readTable_(S.LOCATIONS).map(r => r['Location'])
     .concat(trips.map(r => r['Source (From)']), trips.map(r => r['Destination (To)']), trips.map(r => r['Via Location']));
   const live = appTrips_();
+  const staff = staffMap_();
   return {
     biz: CONFIG.BUSINESS_NAME,
     ver: CODE_VERSION,
@@ -898,7 +942,8 @@ function appData_(start) {
     modes: PAY_MODES,
     cc: CONFIG.COUNTRY_CODE,
     email: userEmail_(),
-    staff: uniq_(readTable_(S.STAFF).map(r => properCase_(r['Name'])))   // Staff tab only (drivers are not listed)
+    staff: uniq_(Object.keys(staff).map(k => staff[k].name)),        // Staff tab only (drivers are not listed)
+    pinStaff: Object.keys(staff).filter(k => staff[k].pin).map(k => staff[k].name)   // names only, PINs never leave the sheet
   };
 }
 
@@ -932,6 +977,7 @@ function refreshAfterSave() {
 // Save or update a master entry (party, vehicle, driver, transporter).
 // An existing name or vehicle number is updated in place; a new one is added.
 function saveMaster(type, d) {
+  checkWho_(d);
   const def = APP_MASTERS[type];
   if (!def) throw new Error('Unknown form.');
   d = d || {};
@@ -997,6 +1043,7 @@ function findDup_(sh, head, same, describe) {
 // or "on account" for the party when no trip is chosen. Expense reduces the balance like a payment.
 function savePayment(d) {
   d = d || {};
+  checkWho_(d);
   if (!d.date || !str_(d.party)) throw new Error('Fill all required fields.');
   const amt = str_(d.amount) === '' ? 0 : num_(d.amount);
   const exp = str_(d.expense) === '' ? 0 : num_(d.expense);
@@ -1061,6 +1108,7 @@ function savePayment(d) {
 // are required; weight, rate, freight and advance can be added later.
 function saveTrip(d) {
   d = d || {};
+  checkWho_(d);
   if (!d.date || !str_(d.vehicle) || !str_(d.driver) || !str_(d.party) || !str_(d.from) || !str_(d.to)) {
     throw new Error('Fill all required fields.');
   }
@@ -1544,13 +1592,14 @@ textarea{height:64px}
 .comboList .add{color:#1f4e78;font-weight:600}
 .comboList .none{color:#888;cursor:default}
 .nameBox .combo{flex:1}
+.nameBox #whoPin{flex:0 0 76px;width:76px}
 .hbtns{display:flex;gap:12px;align-items:center}
 .dl{display:flex;justify-content:space-between;align-items:baseline}.dl .more{font-size:13px;padding:0}
 .det .row{margin-top:8px}.det .row button{height:44px;font-size:15px}
 </style></head><body><div class="w">
 <div class="top"><div class="bizrow"><div class="biz" id="biz"></div><div class="whoTxt" id="whoTxt"></div></div>
 <div class="nameBox" id="nameBox" style="display:none"><label>Who are you? (asked once on this phone)</label>
-<div class="row"><select id="whoSel"></select><input id="whoIn" autocomplete="name" style="display:none"><button type="button" class="save" id="whoSave">Save</button></div>
+<div class="row"><select id="whoSel"></select><input id="whoIn" autocomplete="name" style="display:none"><input id="whoPin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" placeholder="PIN" style="display:none"><button type="button" class="save" id="whoSave">Save</button></div>
 <div class="sub" id="whoHint"></div></div><div class="tabs" id="tabs"></div><div class="tabs tabs2" id="tabs2"></div></div>
 <div class="msg" id="msg"></div>
 
@@ -1674,7 +1723,11 @@ function findRec(type, name){ var k = D.defs[type].key, n = norm(type, name); fo
 function opt(s, v, t){ var o = document.createElement('option'); o.value = v; o.textContent = t; s.appendChild(o); }
 function show(t, cls){ var m = $('msg'); m.textContent = t; m.className = 'msg ' + cls; m.style.display = 'block'; window.scrollTo(0, 0); }
 function hideMsg(){ $('msg').style.display = 'none'; }
-function errText(e){ return e && e.message ? e.message : String(e); }
+function errText(e){
+  var m = e && e.message ? e.message : String(e), i = m.indexOf('PIN check: ');
+  if (i >= 0) { pinReset(); m = m.slice(i + 11); }
+  return m;
+}
 function clearBad(root){ root.querySelectorAll('.bad').forEach(function(x){ x.classList.remove('bad'); }); }
 function markMissing(ids){ var miss = ids.filter(function(i){ return !String($(i).value).trim(); }); miss.forEach(function(i){ $(i).classList.add('bad'); }); return miss.length; }
 function busy(b, on, label){ b.disabled = on; b.textContent = on ? 'Saving…' : label; }
@@ -1735,8 +1788,24 @@ function pc(s){
     .replace(/ (And|Of|The) /g, function(m, w){ return ' ' + w.toLowerCase() + ' '; });
 }
 /* ---------- who is entering (asked once per phone) ---------- */
-var WHO = '';
-try { WHO = localStorage.getItem('tt_name') || ''; } catch (e) { WHO = ''; }
+var WHO = '', WHO_PIN = '';
+try { WHO = localStorage.getItem('tt_name') || ''; WHO_PIN = localStorage.getItem('tt_pin') || ''; } catch (e) { WHO = ''; }
+function inList(list, n){ var k = String(n || '').trim().toLowerCase(); return (list || []).some(function(x){ return x.toLowerCase() === k; }); }
+function needPin(n){ return inList(D.pinStaff, n); }
+// A saved name that is no longer in the Staff list, or that now has a PIN not yet entered here, is asked again.
+if (!D.email && WHO && D.staff && D.staff.length && (!inList(D.staff, WHO) || (needPin(WHO) && !WHO_PIN))) WHO = '';
+function setWho(v, pin){
+  WHO = v; WHO_PIN = pin || '';
+  try { localStorage.setItem('tt_name', v); localStorage.setItem('tt_pin', WHO_PIN); } catch (e) {}
+  $('whoPin').value = ''; showWho(); hideMsg();
+}
+// The sheet refused the name or PIN: forget it and show the name box again.
+function pinReset(){
+  WHO = ''; WHO_PIN = '';
+  try { localStorage.removeItem('tt_name'); localStorage.removeItem('tt_pin'); } catch (e) {}
+  showWho(); window.scrollTo(0, 0);
+}
+function pinBox(){ var on = !!(D.staff && D.staff.length) && needPin($('whoSel').value); $('whoPin').style.display = on ? '' : 'none'; if (!on) $('whoPin').value = ''; }
 // Owner: Google gives the email, nothing is asked. Staff: pick a name from the list once per phone
 // (Staff tab only). Typing is only used when that list is still empty.
 function whoList(){
@@ -1746,7 +1815,8 @@ function whoList(){
   var typing = !list.length;
   (s._combo || s).style.display = typing ? 'none' : ''; $('whoIn').style.display = typing ? '' : 'none';
   $('whoHint').textContent = typing ? 'No names in the Staff list yet, so type your name. The owner can add names in the Staff tab of the sheet.' :
-    'Not in the list? Ask the owner to add your name in the Staff tab of the sheet.';
+    'Not in the list? Ask the owner to add your name in the Staff tab of the sheet. If you have a PIN, enter it.';
+  pinBox();
 }
 function showWho(){
   var t = $('whoTxt'); t.innerHTML = '';
@@ -1754,7 +1824,7 @@ function showWho(){
   if (WHO) {
     t.appendChild(document.createTextNode(WHO + ' · '));
     var a = document.createElement('a'); a.textContent = 'change';
-    a.onclick = function(){ whoList(); selVal($('whoSel'), WHO); $('whoIn').value = WHO; $('nameBox').style.display = 'block'; };
+    a.onclick = function(){ whoList(); selVal($('whoSel'), WHO); pinBox(); $('whoIn').value = WHO; $('nameBox').style.display = 'block'; };
     t.appendChild(a); $('nameBox').style.display = 'none';
   } else { whoList(); $('nameBox').style.display = 'block'; }
 }
@@ -1923,7 +1993,7 @@ function openQuick(selId){
       }).concat([{ t: 'No, add as new', cls: 'alt', fn: function(){ tryAdd(true); } }]));
       return;
     }
-    var d = { _quick: true, by: WHO };
+    var d = { _quick: true, by: WHO, pin: WHO_PIN };
     flds.forEach(function(f, i){ d[f.h] = $('qa_' + i).value; });
     busy(save, true, 'Add');
     var slow = setTimeout(function(){ if (save.disabled) show('Still saving… please wait a few seconds.', 'ok'); }, 6000);
@@ -2038,7 +2108,7 @@ $('t_save').onclick = function(){
   if (dsel.length !== drvList(dsel.join(',')).filter(function(n, i, a){ return a.map(function(x){ return x.toLowerCase(); }).indexOf(n.toLowerCase()) === i; }).length) {
     show('The same driver is chosen twice. Pick a different second driver or remove it.', 'err'); return;
   }
-  var d = { type: tripMode, id: editTrip ? editTrip.id : '', by: WHO };
+  var d = { type: tripMode, id: editTrip ? editTrip.id : '', by: WHO, pin: WHO_PIN };
   ['date','vehicle','driver','driver2','driver3','party','from','to','weight','rate','fixed','advance','via','commodity','transporter','phone','notes'].forEach(function(k){ d[k] = $('t_' + k).value; });
   if (d.driver2 === NEW) d.driver2 = ''; if (d.driver3 === NEW) d.driver3 = '';
   if (d.transporter === NEW) d.transporter = '';
@@ -2154,7 +2224,7 @@ $('p_save').onclick = function(){
   if (num('p_amount') <= 0 && num('p_expense') <= 0) { $('p_amount').classList.add('bad'); $('p_expense').classList.add('bad'); show('Enter the amount received or an expense.', 'err'); return; }
   if (num('p_amount') > 0 && !payMode) { show('Choose the payment mode.', 'err'); return; }
   var tid = $('p_trip').value;
-  var d = { by: WHO, id: editPay ? editPay.id : '', date: $('p_date').value, party: $('p_party').value, tripId: tid === ACCT ? '' : tid,
+  var d = { by: WHO, pin: WHO_PIN, id: editPay ? editPay.id : '', date: $('p_date').value, party: $('p_party').value, tripId: tid === ACCT ? '' : tid,
     amount: $('p_amount').value, expense: $('p_expense').value, mode: payMode, ref: $('p_ref').value, notes: $('p_notes').value };
   var b = $('p_save'), label = editPay ? 'Update payment' : 'Save payment', wasEdit = !!editPay, back = backToList;
   var amt = num('p_amount'), ex = num('p_expense');
@@ -2293,7 +2363,7 @@ function freightPanel(t){
     var miss = need.filter(function(id){ return v(id) === ''; });
     miss.forEach(function(id){ p.querySelector('#' + id).classList.add('bad'); });
     if (miss.length) return;
-    var d = { by: WHO, id: t.id, date: t.date, vehicle: t.vehicle, driver: t.driver, party: t.party, from: t.from, to: t.to, via: t.via,
+    var d = { by: WHO, pin: WHO_PIN, id: t.id, date: t.date, vehicle: t.vehicle, driver: t.driver, party: t.party, from: t.from, to: t.to, via: t.via,
       commodity: t.commodity, transporter: t.transporter, phone: t.phone, notes: t.notes, type: mode,
       weight: mode === 'Fixed amount' ? t.weight : v('fq_w_' + k), rate: mode === 'Fixed amount' ? '' : v('fq_r_' + k),
       fixed: mode === 'Fixed amount' ? v('fq_f_' + k) : '', advance: v('fq_a_' + k) };
@@ -2404,7 +2474,7 @@ function buildMaster(type){
       }).concat([{ t: 'No, add as new', cls: 'alt', fn: function(){ trySave(true); } }]));
       return;
     }
-    var d = { by: WHO }; def.fields.forEach(function(f, i){ d[f.h] = $('m_' + type + '_' + i).value; });
+    var d = { by: WHO, pin: WHO_PIN }; def.fields.forEach(function(f, i){ d[f.h] = $('m_' + type + '_' + i).value; });
     var txt = label();
     busy(save, true, txt);
     google.script.run
@@ -2884,11 +2954,23 @@ $('p_refresh').onclick = function(){ if ($('p_save').disabled) return; saveDraft
 /* ---------- start ---------- */
 $('biz').textContent = D.biz + ' · forms ' + D.ver;
 $('whoSave').onclick = function(){
-  var v = (D.staff && D.staff.length) ? $('whoSel').value : pc($('whoIn').value);
+  var list = !!(D.staff && D.staff.length), b = $('whoSave');
+  var v = list ? $('whoSel').value : pc($('whoIn').value);
   if (!v) { $('whoSel').classList.add('bad'); $('whoIn').classList.add('bad'); return; }
-  WHO = v; try { localStorage.setItem('tt_name', v); } catch (e) {}
-  showWho(); hideMsg();
+  if (!list) { setWho(v, ''); return; }
+  var pin = needPin(v) ? $('whoPin').value.trim() : '';
+  if (needPin(v) && !pin) { $('whoPin').classList.add('bad'); show('Enter your PIN.', 'err'); return; }
+  b.disabled = true; b.textContent = '…';
+  google.script.run
+    .withSuccessHandler(function(){ b.disabled = false; b.textContent = 'Save'; setWho(v, pin); })
+    .withFailureHandler(function(e){
+      b.disabled = false; b.textContent = 'Save';
+      var m = errText(e); selVal($('whoSel'), v); syncCombos(); pinBox();
+      $('whoPin').value = ''; $('whoPin').classList.add('bad'); show(m, 'err');
+    })
+    .checkStaff(v, pin);
 };
+$('whoSel').addEventListener('change', pinBox);
 ['t_party','t_vehicle','t_driver','t_driver2','t_driver3','t_transporter','p_party','whoSel'].forEach(function(i){ makeCombo(i, false); });
 ['s_which','l_which'].forEach(function(i){ makeCombo(i, true); });
 showWho();
