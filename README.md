@@ -26,6 +26,7 @@ Trips were tracked in a notebook and payments from memory. The goal was somethin
 - **Masters:** Party, Vehicle, Driver, Transporter open as a searchable list: pending amount and trips per party, trips this month per vehicle and driver, red warnings for insurance, permit, fitness, PUC or licence expiring within 30 days. Tap an entry for its details and **Edit**, **Call**, **WhatsApp** (a pending party gets the WhatsApp reminder) and **See trips** (Trip list filtered to it). **+ Add new** here or from inside the Trip and Payment forms.
 - **Not in use:** tick it on a party, vehicle, driver or transporter that is no longer used; it drops out of the New trip and Payment lists, old trips keep the name, and it can be ticked off again.
 - **Staff list (owner only):** add staff and set or change their PINs from the phone; staff phones never see it.
+- **Salary and EMI (owner only):** Driver has Monthly Salary and Bhatta per trip; Vehicle has Monthly EMI and EMI end date. Opening a driver shows this month's salary and bhatta split across the vehicles they drove (by number of trips); opening a vehicle shows its EMI plus its share of driver salaries. Staff phones do not see or change these amounts.
 - Type-to-search pickers, so long lists stay easy to use.
 
 **Clean data**

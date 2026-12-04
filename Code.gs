@@ -20,7 +20,10 @@
  *                      searchable list (details, Edit, Call, WhatsApp,
  *                      See trips, expiry warnings); "Not in use" hides
  *                      an entry from the dropdowns; owner-only Staff
- *                      list to add staff and set PINs from the phone
+ *                      list to add staff and set PINs from the phone;
+ *                      driver Monthly Salary and Bhatta per trip, vehicle
+ *                      Monthly EMI and EMI end date (owner only), with
+ *                      this month's cost split per vehicle by trips
  *   v3.15 22-Nov-2026  New trip boxes in loading order: Date, Vehicle,
  *                      Driver, From, To, Transporter, Party, Commodity,
  *                      Weight and Rate, Advance, Freight
@@ -676,6 +679,8 @@ const APP_MASTERS = {
       { h: 'Vehicle Type', type: 'select', choices: ['Truck', 'Trailer', 'Tanker', 'Container', 'Tipper', 'Pickup / LCV', 'Other'] },
       { h: 'Capacity (Quintal)', type: 'number' },
       { h: 'Ownership', type: 'select', choices: ['Own', 'Attached / Market vehicle'] },
+      { h: 'Monthly EMI ₹', type: 'number', own: 1, full: 1, hint: 'Counted as a cost of this vehicle every month until the end date.' },
+      { h: 'EMI Ends On', type: 'date', own: 1, full: 1, hint: 'After this date the EMI is no longer counted. Blank = no end date.' },
       { h: 'Insurance Expiry', type: 'date', sec: 'Document expiry' },
       { h: 'Permit Expiry', type: 'date' },
       { h: 'Fitness Expiry', type: 'date' },
@@ -690,6 +695,8 @@ const APP_MASTERS = {
     fields: [
       { h: 'Driver Name', req: 1, proper: 1 },
       { h: 'Phone', type: 'tel', req: 1 },
+      { h: 'Monthly Salary ₹', type: 'number', own: 1, full: 1, hint: 'Counted as a cost every month, shared among the vehicles this driver drove that month by number of trips.' },
+      { h: 'Bhatta ₹ per trip', type: 'number', own: 1, full: 1, hint: 'Optional. Added as a cost to each trip of this driver.' },
       { h: 'Licence Number' },
       { h: 'Licence Expiry', type: 'date' },
       { h: 'Address', more: 1, full: 1, area: 1 },
@@ -722,6 +729,13 @@ const STAFF_DEF = {
 };
 // "Not in use" column on Parties, Vehicles, Drivers and Transporters: 'Yes' hides the entry from the dropdowns.
 const OFF_COL = 'Not In Use';
+// Fields marked own (salary, bhatta, EMI) are for the owner only: left out of what staff phones get.
+function stripOwn_(def) { return Object.assign({}, def, { fields: def.fields.filter(f => !f.own) }); }
+function mastersFor_(owner) {
+  const out = {};
+  Object.keys(APP_MASTERS).forEach(k => { out[k] = owner ? APP_MASTERS[k] : stripOwn_(APP_MASTERS[k]); });
+  return out;
+}
 function masterDef_(type) { return type === 'staff' ? STAFF_DEF : APP_MASTERS[type]; }
 function isOff_(v) { return /^(yes|y|true|1)$/i.test(str_(v)); }
 
@@ -935,9 +949,9 @@ function recordOut_(def, r) {
 function masterNorm_(type) { return type === 'vehicle' ? normVehicle_ : key_; }
 
 function appData_(start) {
-  const rec = {};
-  Object.keys(APP_MASTERS).forEach(k => {
-    const def = APP_MASTERS[k], norm = masterNorm_(k);
+  const rec = {}, owner = userEmail_(), defs = mastersFor_(owner);
+  Object.keys(defs).forEach(k => {
+    const def = defs[k], norm = masterNorm_(k);
     rec[k] = latestBy_(readTable_(def.sheet), r => norm(r[def.key]))
       .map(r => recordOut_(def, r))
       .filter(r => r[def.key])
@@ -948,13 +962,12 @@ function appData_(start) {
     .concat(trips.map(r => r['Source (From)']), trips.map(r => r['Destination (To)']), trips.map(r => r['Via Location']));
   const live = appTrips_();
   const staff = staffMap_();
-  const owner = userEmail_();
   return {
     biz: CONFIG.BUSINESS_NAME,
     ver: CODE_VERSION,
     today: Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd'),
     start: start,
-    defs: APP_MASTERS,
+    defs: defs,
     rec: rec,
     trips: live.trips,
     pending: live.pending,
@@ -1011,6 +1024,8 @@ function saveMaster(type, d) {
     staffMap_();                                   // makes sure the PIN column keeps a leading 0
     if (str_(d['PIN']) && !/^\d{4,8}$/.test(str_(d['PIN']))) throw new Error('PIN must be 4 to 8 digits.');
   }
+  const ownerSaves = !!userEmail_();
+  if (!ownerSaves) def.fields.forEach(f => { if (f.own) delete d[f.h]; });   // staff cannot change salary or EMI
   const quick = !!d._quick;
   def.fields.forEach(f => {
     if (f.req && (!quick || def.quick.indexOf(f.h) >= 0) && !str_(d[f.h])) throw new Error(f.h + ' is required.');
@@ -1050,7 +1065,7 @@ function saveMaster(type, d) {
     def.fields.filter(f => f.type === 'date').forEach(f => sh.getRange(r, head.indexOf(f.h) + 1).setNumberFormat(DATE_F));
     const obj = {};
     head.forEach((h, i) => { obj[h] = row[i]; });
-    out = recordOut_(def, obj);
+    out = recordOut_(ownerSaves ? def : stripOwn_(def), obj);
   } finally {
     lock.releaseLock();
   }
@@ -1556,6 +1571,9 @@ const APP_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 .sorts{display:flex;gap:6px;align-items:center;font-size:12px;color:#666}
 .sorts button{height:28px;padding:0 10px;border:1px solid #c8ccd2;border-radius:14px;background:#fff;font-size:12px;color:#333}
 .sorts .on{background:#1f4e78;color:#fff;border-color:#1f4e78}
+.fhint{font-size:12px;color:#666;margin-top:3px}
+.split{font-size:13px;background:#f1f6fb;border-radius:8px;padding:8px 10px;margin-top:8px}
+.split b{color:#1f4e78}.split .r{display:flex;justify-content:space-between;gap:8px;padding:2px 0}
 .tabs button{height:34px;padding:0 4px;border:1px solid #c8ccd2;border-radius:17px;background:#fff;font-size:14px;color:#333}
 .tabs .on{background:#1f4e78;color:#fff;border-color:#1f4e78}
 .c{background:#fff;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px}
@@ -2000,6 +2018,7 @@ function field(f, id){
   inp.id = id;
   inp.addEventListener('input', function(){ inp.classList.remove('bad'); });
   wrap.appendChild(inp);
+  if (f.hint) wrap.appendChild(el('div', 'fhint', f.hint));
   return wrap;
 }
 function setVal(inp, v){
@@ -2629,8 +2648,8 @@ function renderMList(type){
       card.appendChild(l1);
       var a = [], b = '', thisMonth = x.tr.filter(function(t){ return String(t.date) >= month; }).length;
       if (type === 'party') { a = [r['Phone'], r['City']]; b = nTrips(x.tr.length) + (r['Credit Days'] ? ' · credit ' + r['Credit Days'] + ' days' : ''); }
-      if (type === 'vehicle') { a = [r['Vehicle Type'], r['Capacity (Quintal)'] ? r['Capacity (Quintal)'] + ' qtl' : '', r['Ownership'] === 'Own' ? 'Own' : r['Ownership'] ? 'Attached' : '']; b = nTrips(thisMonth) + ' this month'; }
-      if (type === 'driver') { a = [r['Phone']]; b = nTrips(thisMonth) + ' this month'; }
+      if (type === 'vehicle') { a = [r['Vehicle Type'], r['Capacity (Quintal)'] ? r['Capacity (Quintal)'] + ' qtl' : '', r['Ownership'] === 'Own' ? 'Own' : r['Ownership'] ? 'Attached' : '']; b = nTrips(thisMonth) + ' this month' + (r['Monthly EMI ₹'] ? ' · EMI ₹' + inr(+r['Monthly EMI ₹']) + '/month' : ''); }
+      if (type === 'driver') { a = [r['Phone']]; b = nTrips(thisMonth) + ' this month' + (r['Monthly Salary ₹'] ? ' · salary ₹' + inr(+r['Monthly Salary ₹']) + '/month' : ''); }
       if (type === 'transporter') { a = [r['Contact Person'], r['Phone']]; b = nTrips(x.tr.length); }
       if (type === 'staff') { a = [r['Phone']]; b = r['PIN'] ? 'PIN set' : 'No PIN'; }
       a = a.filter(Boolean);
@@ -2650,10 +2669,12 @@ function mDetails(type, x){
   def.fields.forEach(function(f){
     if (f.h === def.key || !r[f.h]) return;
     g.appendChild(el('div', '', f.h));
-    g.appendChild(el('div', '', f.pin ? '••••' : f.type === 'date' ? fmtDate(r[f.h]) : r[f.h]));
+    g.appendChild(el('div', '', f.pin ? '••••' : f.type === 'date' ? fmtDate(r[f.h]) : f.type === 'number' && f.h.indexOf('₹') >= 0 ? '₹' + inr(+r[f.h]) : r[f.h]));
   });
   if (!g.children.length) g.appendChild(el('div', '', 'No other details saved.'));
   d.appendChild(g);
+  if (type === 'driver' && 'Monthly Salary ₹' in r) d.appendChild(driverCost(r));
+  if (type === 'vehicle' && 'Monthly EMI ₹' in r) d.appendChild(vehicleCost(r));
   var a = el('div', 'abtn');
   var ed = el('button', '', 'Edit'); ed.type = 'button'; ed.onclick = function(){ MF[type].edit(name); }; a.appendChild(ed);
   if (type !== 'staff') {
@@ -2672,6 +2693,51 @@ function mDetails(type, x){
   d.appendChild(a);
   return d;
 }
+/* ---------- this month's salary, bhatta and EMI (owner only: staff phones do not get these fields) ---------- */
+function monthLabel(){ return MONTHS[+D.today.slice(5, 7) - 1] + ' ' + D.today.slice(0, 4); }
+function monthTrips(type, name){ var m = D.today.slice(0, 7); return recTrips(type, name).filter(function(t){ return String(t.date).slice(0, 7) === m; }); }
+// One driver this month: [{ v: vehicle, n: trips }] and the total number of trips.
+function drvSplit(name){
+  var by = {}, order = [], tot = 0;
+  monthTrips('driver', name).forEach(function(t){ var v = t.vehicle || '–'; if (!(v in by)) { by[v] = 0; order.push(v); } by[v]++; tot++; });
+  order.sort(function(a, b){ return by[b] - by[a]; });
+  return { tot: tot, list: order.map(function(v){ return { v: v, n: by[v] }; }) };
+}
+function costRow(box, label, amt, bold){ var r = el('div', 'r'); r.appendChild(el(bold ? 'b' : 'span', '', label)); r.appendChild(el(bold ? 'b' : 'span', '', amt)); box.appendChild(r); }
+function driverCost(r){
+  var box = el('div', 'split'), sal = +r['Monthly Salary ₹'] || 0, bh = +r['Bhatta ₹ per trip'] || 0, name = r['Driver Name'];
+  box.appendChild(el('b', '', 'Cost this month (' + monthLabel() + ')'));
+  if (r['Not In Use'] === 'Yes') { box.appendChild(el('div', '', 'Not in use: salary is not counted.')); return box; }
+  if (!sal && !bh) { box.appendChild(el('div', '', 'No salary or bhatta entered yet. Tap Edit to add them.')); return box; }
+  var sp = drvSplit(name);
+  if (!sp.tot) { costRow(box, 'No trips yet this month → Office / general', '₹' + inr(Math.round(sal))); return box; }
+  sp.list.forEach(function(x){
+    costRow(box, x.v + ' · ' + x.n + ' of ' + sp.tot + ' trips', '₹' + inr(Math.round(sal * x.n / sp.tot)) + (bh ? ' + bhatta ₹' + inr(Math.round(bh * x.n)) : ''));
+  });
+  costRow(box, 'Total', '₹' + inr(Math.round(sal + bh * sp.tot)), true);
+  return box;
+}
+function vehicleCost(r){
+  var box = el('div', 'split'), sum = 0, veh = r['Vehicle Number'], m1 = D.today.slice(0, 7) + '-01';
+  box.appendChild(el('b', '', 'Fixed costs this month (' + monthLabel() + ')'));
+  var emi = +r['Monthly EMI ₹'] || 0, ends = r['EMI Ends On'] || '';
+  if (emi && (!ends || ends >= m1)) { costRow(box, 'EMI (' + (ends ? 'till ' + fmtDate(ends) : 'no end date') + ')', '₹' + inr(emi)); sum += emi; }
+  (D.rec.driver || []).forEach(function(d){
+    if (d['Not In Use'] === 'Yes') return;
+    var sal = +d['Monthly Salary ₹'] || 0, bh = +d['Bhatta ₹ per trip'] || 0;
+    if (!sal && !bh) return;
+    var sp = drvSplit(d['Driver Name']), mine = 0;
+    sp.list.forEach(function(x){ if (norm('vehicle', x.v) === norm('vehicle', veh)) mine = x.n; });
+    if (!mine) return;
+    var amt = Math.round(sal * mine / sp.tot + bh * mine);
+    costRow(box, d['Driver Name'] + ' salary (' + mine + ' of ' + sp.tot + ' trips)' + (bh ? ' + bhatta' : ''), '₹' + inr(amt)); sum += amt;
+  });
+  if (!sum) box.appendChild(el('div', '', r['Ownership'] === 'Own' || !r['Ownership'] ? 'No EMI or driver salary counted yet.' : 'Market vehicle: its cost will be the lorry hire you pay.'));
+  else costRow(box, 'Total', '₹' + inr(sum), true);
+  box.appendChild(el('div', 'fhint', 'Diesel, toll, repairs and other running costs are not included yet.'));
+  return box;
+}
+
 // Opens Trip list with every trip (any status, any date) of this party / vehicle / driver / transporter.
 function seeTrips(type, name){
   lBy = type; listFilter = 'All'; $('l_from').value = ''; $('l_to').value = ''; $('l_q').value = '';
