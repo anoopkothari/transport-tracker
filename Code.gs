@@ -23,7 +23,18 @@
  *                      list to add staff and set PINs from the phone;
  *                      driver Monthly Salary and Bhatta per trip, vehicle
  *                      Monthly EMI and EMI end date (owner only), with
- *                      this month's cost split per vehicle by trips
+ *                      this month's cost split per vehicle by trips;
+ *                      Expense page: running costs (diesel with km/l,
+ *                      toll, repair…), driver advances (trip cash or
+ *                      personal) and "paid by driver from advance", list
+ *                      with filters, edit and delete (kept as Deleted);
+ *                      trip cards show expenses entered and + Expense;
+ *                      driver account per month (owner): salary from the
+ *                      new Driver Salary tab (changes from a date, split
+ *                      by days), Joined On / Left On, leave (Driver Leave
+ *                      tab), bhatta, adjustments, advances, Pay salary,
+ *                      brought forward; vehicle costs add running costs;
+ *                      the party "Expense" is renamed Deduction by party
  *   v3.15 22-Nov-2026  New trip boxes in loading order: Date, Vehicle,
  *                      Driver, From, To, Transporter, Party, Commodity,
  *                      Weight and Rate, Advance, Freight
@@ -146,7 +157,8 @@ const S = {
   DRIVERS: 'Drivers', TRANSPORTERS: 'Transporters',
   DASH: 'Dashboard', CUSTOM: 'Custom Report', PARTY_SUM: 'Party Summary',
   VEH_SUM: 'Vehicle Summary', DRV_SUM: 'Driver Summary', MONTHLY: 'Monthly Summary',
-  LINKS: 'Form Links', LOCATIONS: 'Locations', COMMODITIES: 'Commodities', STAFF: 'Staff', TRIP_SUM: 'Trip Summary'
+  LINKS: 'Form Links', LOCATIONS: 'Locations', COMMODITIES: 'Commodities', STAFF: 'Staff', TRIP_SUM: 'Trip Summary',
+  EXPENSES: 'Expenses', DRV_SALARY: 'Driver Salary', DRV_LEAVE: 'Driver Leave'
 };
 
 /* ---------- Form definitions (question title = sheet column header) ---------- */
@@ -392,7 +404,7 @@ function addBalanceColumn_() {
 }
 
 function setupCustomReport_() {
-  // The Custom Report reads the Trip Summary tab, which already has Paid, Expense and Remaining per trip.
+  // The Custom Report reads the Trip Summary tab, which already has Paid, Deduction by Party and Remaining per trip.
   const t = getSheet_(S.TRIP_SUM);
   if (str_(t.getRange(1, 1).getValue()) !== TRIP_SUM_HEAD[0]) {
     t.getRange(1, 1, 1, TRIP_SUM_HEAD.length).setValues([TRIP_SUM_HEAD]);
@@ -402,7 +414,7 @@ function setupCustomReport_() {
     return `'${S.TRIP_SUM}'!${c}2:${c}`;
   };
   const d = R('Trip Date'), id = R('Trip ID'), v = R('Vehicle'), dr = R('Driver'), p = R('Party'), tr = R('Transporter'),
-    route = R('Route'), fr = R('Freight'), ad = R('Advance'), pd = R('Paid'), ex = R('Expense'), rem = R('Remaining');
+    route = R('Route'), fr = R('Freight'), ad = R('Advance'), pd = R('Paid'), ex = R('Deduction by Party'), rem = R('Remaining');
 
   const sh = getSheet_(S.CUSTOM);
   sh.clear();
@@ -419,7 +431,7 @@ function setupCustomReport_() {
   sh.getRange('H7:L7').setFormulas([['=SUM(H10:H)', '=SUM(I10:I)', '=SUM(J10:J)', '=SUM(K10:K)', '=SUM(L10:L)']])
     .setNumberFormat(CUR).setFontWeight('bold');
   sh.getRange('A9:L9').setValues([['Date', 'Trip ID', 'Vehicle', 'Driver', 'Party', 'Transporter', 'Route', 'Freight', 'Advance',
-    'Paid', 'Expense', 'Remaining']])
+    'Paid', 'Party Deduction', 'Remaining']])
     .setFontWeight('bold').setBackground('#1f4e78').setFontColor('#ffffff');
 
   sh.getRange('A10').setFormula(
@@ -649,11 +661,13 @@ const TRIP_HEADERS = ['Timestamp', 'Trip Date', 'Vehicle Number', 'Driver Name',
   'Destination (To)', 'Transporter Name', 'Party Name', 'Party Phone', 'Commodity', 'Weight (Quintal)',
   'Rate (₹/Quintal)', 'Freight Type', 'Freight Amount', 'Advance Received', 'Notes / Remarks', 'Trip ID', 'Updated On', 'Entered By', 'Updated By'];
 const PAY_HEADERS = ['Timestamp', 'Payment Date', 'Party Name', 'Amount Received', 'Payment Mode',
-  'Reference / Trip Details', 'Notes', 'Payment ID', 'Trip ID', 'Expense', 'Updated On', 'Entered By', 'Updated By'];
+  'Reference / Trip Details', 'Notes', 'Payment ID', 'Trip ID', 'Deduction by Party', 'Updated On', 'Entered By', 'Updated By'];
 const LOC_HEADERS = ['Location', 'Added On'];
 const COM_HEADERS = ['Commodity', 'Added On'];
 const STAFF_HEADERS = ['Name', 'Phone', 'Notes', 'PIN'];   // office staff who use the forms (drivers come from Driver master)
-const HEADER_RENAMES = { 'Weight (Tons)': 'Weight (Quintal)', 'Capacity (Tons)': 'Capacity (Quintal)' };
+const HEADER_RENAMES = { 'Weight (Tons)': 'Weight (Quintal)', 'Capacity (Tons)': 'Capacity (Quintal)', 'Expense': 'Deduction by Party' };
+// Payments: money the party cut from the freight (was called "Expense"; renamed so it is not mixed up with running costs).
+function payDed_(r) { return num_(r['Deduction by Party'] !== undefined ? r['Deduction by Party'] : r['Expense']); }
 const PAY_MODES = ['Cash', 'UPI', 'Bank Transfer (NEFT/RTGS/IMPS)', 'Cheque', 'Other'];
 
 // Master forms. "quick" = the fields asked when adding a new entry from inside the Trip or Payment form.
@@ -695,8 +709,10 @@ const APP_MASTERS = {
     fields: [
       { h: 'Driver Name', req: 1, proper: 1 },
       { h: 'Phone', type: 'tel', req: 1 },
-      { h: 'Monthly Salary ₹', type: 'number', own: 1, full: 1, hint: 'Counted as a cost every month, shared among the vehicles this driver drove that month by number of trips.' },
+      { h: 'Monthly Salary ₹', type: 'number', own: 1, full: 1, hint: 'Saved as his first salary row, from Joined On (or today). Later changes: Change salary on his details.' },
       { h: 'Bhatta ₹ per trip', type: 'number', own: 1, full: 1, hint: 'Optional. Added as a cost to each trip of this driver.' },
+      { h: 'Joined On', type: 'date', own: 1, hint: 'Salary in his first month is counted from this day.' },
+      { h: 'Left On', type: 'date', own: 1, hint: 'When he leaves (tick Not in use too). His last month is counted up to this day.' },
       { h: 'Licence Number' },
       { h: 'Licence Expiry', type: 'date' },
       { h: 'Address', more: 1, full: 1, area: 1 },
@@ -948,6 +964,305 @@ function recordOut_(def, r) {
 
 function masterNorm_(type) { return type === 'vehicle' ? normVehicle_ : key_; }
 
+/* =====================================================================
+ * EXPENSES, DRIVER SALARY AND DRIVER LEAVE
+ * Expenses tab: running costs, driver advances, salary paid and salary
+ * adjustments (one row each, ID E20261204-01 …, deleted rows are kept
+ * and marked Deleted). Driver Salary tab: one row each time a salary is
+ * set or changed (from a date). Driver Leave tab: one row per leave.
+ * Salary for a month is worked out from these rows, never stored.
+ * ===================================================================== */
+const EXP_HEADERS = ['Expense ID', 'Date', 'Vehicle', 'Type', 'Amount', 'Paid By', 'Trip ID', 'Driver', 'For', 'For Month',
+  'Litres', 'Odometer km', 'Notes', 'Status', 'Timestamp', 'Entered By', 'Updated On', 'Updated By'];
+const SAL_HEADERS = ['Salary ID', 'Driver', 'From Date', 'Monthly Salary', 'Status', 'Timestamp', 'Entered By', 'Updated On', 'Updated By'];
+const LEAVE_HEADERS = ['Leave ID', 'Driver', 'From', 'To', 'Reason', 'Status', 'Timestamp', 'Entered By', 'Updated On', 'Updated By'];
+// The first 7 are shown as buttons on the phone; the rest under "More".
+const EXP_TYPES = ['Diesel', 'Toll / FASTag', 'Driver advance', 'Bhatta / khuraki', 'Hamali (loading)', 'Repair', 'Tyre',
+  'RTO / police / entry', 'Kanta (weighbridge)', 'Commission', 'Lorry hire (market vehicle)', 'Cleaner / helper salary',
+  'Insurance', 'Road tax / permit', 'Fitness / PUC', 'Servicing / oil', 'Battery', 'Parking', 'GPS', 'Other'];
+const PAID_BY = ['Cash', 'UPI', 'Bank', 'FASTag', 'Fuel card', 'Driver (from advance)'];
+const FROM_ADV = 'Driver (from advance)';
+const ADV_FOR = ['Trip cash', 'Personal'];
+const SAL_TYPES = ['Salary paid', 'Salary adjustment'];   // owner only
+const OFFICE = 'Office / general';
+const DELETED = 'Deleted';
+
+function ownerOnly_(what) { if (!userEmail_()) throw new Error('Only the owner can ' + what + '.'); }
+function monthStr_(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, CONFIG.TIMEZONE, 'yyyy-MM');
+  const s = str_(v);
+  return /^\d{4}-\d{2}$/.test(s) ? s : '';
+}
+function rowObj_(head, row) { const o = {}; head.forEach((h, i) => { o[h] = row[i]; }); return o; }
+function sheetRows_(sh, head) {
+  const n = sh.getLastRow();
+  if (n < 2) return [];
+  return sh.getRange(2, 1, n - 1, head.length).getValues().map((v, i) => ({ r: i + 2, row: v, o: rowObj_(head, v) }));
+}
+function expOut_(r) {
+  const n = k => str_(r[k]) === '' ? '' : num_(r[k]);
+  return {
+    id: str_(r['Expense ID']), date: ymd_(r['Date']), veh: str_(r['Vehicle']), type: str_(r['Type']), amt: num_(r['Amount']),
+    paid: str_(r['Paid By']), trip: str_(r['Trip ID']), drv: str_(r['Driver']), purpose: str_(r['For']), month: monthStr_(r['For Month']),
+    litres: n('Litres'), km: n('Odometer km'), notes: str_(r['Notes']), by: str_(r['Entered By']), upd: str_(r['Updated By'])
+  };
+}
+// Expenses for the phone. Salary paid and salary adjustments go only to the owner.
+function expList_(owner) {
+  return readTable_(S.EXPENSES).filter(r => str_(r['Expense ID']) && str_(r['Status']) !== DELETED).map(expOut_)
+    .filter(e => owner || SAL_TYPES.indexOf(e.type) < 0)
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (a.id < b.id ? 1 : -1)));
+}
+function salList_() {
+  return readTable_(S.DRV_SALARY).filter(r => str_(r['Salary ID']) && str_(r['Status']) !== DELETED)
+    .map(r => ({ id: str_(r['Salary ID']), driver: properCase_(r['Driver']), from: ymd_(r['From Date']), amt: num_(r['Monthly Salary']) }))
+    .filter(x => x.driver && x.from && x.amt > 0);
+}
+function leaveList_() {
+  return readTable_(S.DRV_LEAVE).filter(r => str_(r['Leave ID']) && str_(r['Status']) !== DELETED)
+    .map(r => ({ id: str_(r['Leave ID']), driver: properCase_(r['Driver']), from: ymd_(r['From']), to: ymd_(r['To']), reason: str_(r['Reason']) }))
+    .filter(x => x.driver && x.from && x.to);
+}
+
+// Checks one expense from the phone and returns the sheet values.
+function expVals_(d, owner) {
+  const type = str_(d.type), sal = SAL_TYPES.indexOf(type) >= 0;
+  if (EXP_TYPES.indexOf(type) < 0 && !sal) throw new Error('Choose the type.');
+  if (sal && !owner) throw new Error('Only the owner can enter salary payments.');
+  const date = parseYmd_(d.date);
+  if (!date) throw new Error('Choose the date.');
+  const amt = num_(d.amount);
+  if (type === 'Salary adjustment' ? !amt : !(amt > 0)) throw new Error('Enter the amount.');
+  const drv = properCase_(d.driver), paid = str_(d.paid);
+  const veh = sal ? '' : str_(d.vehicle) === OFFICE ? OFFICE : normVehicle_(d.vehicle);
+  if (!sal && !veh) throw new Error('Choose the vehicle (or Office / general).');
+  if (paid && PAID_BY.indexOf(paid) < 0) throw new Error('Choose how it was paid.');
+  let purpose = '', month = '';
+  if (type === 'Driver advance') {
+    if (!drv) throw new Error('Choose the driver who got the advance.');
+    if (ADV_FOR.indexOf(str_(d.purpose)) < 0) throw new Error('Choose what the advance is for: Trip cash or Personal.');
+    if (paid === FROM_ADV) throw new Error('An advance cannot be paid from an advance. Choose Cash, UPI or Bank.');
+    purpose = str_(d.purpose);
+  }
+  if (paid === FROM_ADV && !drv) throw new Error('Choose which driver paid.');
+  if (sal) {
+    if (!drv) throw new Error('Choose the driver.');
+    month = monthStr_(d.month);
+    if (!month) throw new Error('Choose the month.');
+  }
+  const isDiesel = type === 'Diesel';
+  return {
+    'Date': date, 'Vehicle': veh, 'Type': type, 'Amount': amt, 'Paid By': paid, 'Trip ID': sal ? '' : str_(d.trip).toUpperCase(),
+    'Driver': drv, 'For': purpose, 'For Month': month,
+    'Litres': isDiesel && str_(d.litres) !== '' ? num_(d.litres) : '', 'Odometer km': isDiesel && str_(d.km) !== '' ? num_(d.km) : '',
+    'Notes': str_(d.notes)
+  };
+}
+
+// Saves a new expense, updates one (d.id), or deletes one (d.id + d.del: kept in the sheet marked Deleted).
+function saveExpense(d) {
+  d = d || {};
+  checkWho_(d);
+  const owner = !!userEmail_();
+  let id = str_(d.id), out = null;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getSheet_(S.EXPENSES);
+    const head = ensureHeaders_(sh, EXP_HEADERS);
+    let r = 0, row = null;
+    if (id) {
+      r = findRowById_(sh, head, 'Expense ID', id);
+      if (!r) throw new Error('Expense ' + id + ' was not found. Reload the page and try again.');
+      row = sh.getRange(r, 1, 1, head.length).getValues()[0];
+      const old = rowObj_(head, row);
+      if (str_(old['Status']) === DELETED) throw new Error('Expense ' + id + ' is already deleted.');
+      if (SAL_TYPES.indexOf(str_(old['Type'])) >= 0 && !owner) throw new Error('Only the owner can change salary entries.');
+      if (d.del) {
+        row[head.indexOf('Status')] = DELETED;
+        row[head.indexOf('Updated On')] = new Date();
+        row[head.indexOf('Updated By')] = who_(d);
+        writeRow_(sh, r, row, -1);
+        return { deleted: true, id: id };
+      }
+    } else if (d.del) {
+      throw new Error('Nothing to delete.');
+    }
+    const vals = expVals_(d, owner);
+    if (id) {
+      vals['Updated On'] = new Date();
+      vals['Updated By'] = who_(d);
+    } else {
+      if (!d.force) {
+        const dup = findDup_(sh, head,
+          o => str_(o['Status']) !== DELETED && ymd_(o['Date']) === ymd_(vals['Date']) && str_(o['Vehicle']) === vals['Vehicle'] &&
+            str_(o['Type']) === vals['Type'] && num_(o['Amount']) === vals['Amount'] && key_(o['Driver']) === key_(vals['Driver']) &&
+            str_(o['Trip ID']).toUpperCase() === vals['Trip ID'],
+          o => str_(o['Expense ID']) + ', ' + fmtD_(toDate_(o['Date'])) + ', ' + (str_(o['Vehicle']) || str_(o['Driver'])) + ', ' +
+            str_(o['Type']) + ' ₹' + inr_(num_(o['Amount'])));
+        if (dup) return { dup: true, info: dup };
+      }
+      id = newId_('E', vals['Date'], usedIds_(sh, head, 'Expense ID'));
+      vals['Expense ID'] = id;
+      vals['Timestamp'] = new Date();
+      vals['Entered By'] = who_(d);
+      r = nextRow_(sh, head.length, -1);
+      row = head.map(() => '');
+    }
+    head.forEach((h, i) => { if (h in vals) row[i] = vals[h]; });
+    if (r > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 100);
+    sh.getRange(r, head.indexOf('For Month') + 1).setNumberFormat('@');   // keep "2026-12" as text, not a date
+    writeRow_(sh, r, row, -1);
+    sh.getRange(r, head.indexOf('Date') + 1).setNumberFormat(DATE_F);
+    sh.getRange(r, head.indexOf('Amount') + 1).setNumberFormat(CUR);
+    out = expOut_(rowObj_(head, row));
+  } finally {
+    lock.releaseLock();
+  }
+  return { saved: true, id: id, record: out };
+}
+
+// Adds one Driver Salary row (no lock: callers hold it).
+function addSalaryRow_(drv, from, amt, by) {
+  const sh = getSheet_(S.DRV_SALARY);
+  const head = ensureHeaders_(sh, SAL_HEADERS);
+  const row = head.map(() => '');
+  const id = newId_('S', new Date(), usedIds_(sh, head, 'Salary ID'));
+  const vals = { 'Salary ID': id, 'Driver': drv, 'From Date': from, 'Monthly Salary': amt, 'Timestamp': new Date(), 'Entered By': by };
+  head.forEach((h, i) => { if (h in vals) row[i] = vals[h]; });
+  const r = nextRow_(sh, head.length, -1);
+  writeRow_(sh, r, row, -1);
+  sh.getRange(r, head.indexOf('From Date') + 1).setNumberFormat(DATE_F);
+  sh.getRange(r, head.indexOf('Monthly Salary') + 1).setNumberFormat(CUR);
+  return id;
+}
+// Salary on a day, from the active Driver Salary rows of one driver (0 = none set).
+function salaryOn_(drv, ymd) {
+  let best = null;
+  salList_().forEach(s => { if (key_(s.driver) === key_(drv) && s.from <= ymd && (!best || s.from >= best.from)) best = s; });
+  return best ? best.amt : 0;
+}
+// Drivers tab "Monthly Salary ₹" = today's salary, so the sheet shows the current amount. Returns the driver record.
+function syncDriverSalary_(drv) {
+  const def = APP_MASTERS.driver, sh = getSheet_(def.sheet);
+  const head = ensureHeaders_(sh, ['Timestamp'].concat(def.fields.map(f => f.h), [OFF_COL, 'Entered By', 'Updated By']));
+  const kc = head.indexOf(def.key), sc = head.indexOf('Monthly Salary ₹');
+  const rows = sheetRows_(sh, head);
+  let hit = null;
+  for (let i = rows.length - 1; i >= 0; i--) if (key_(rows[i].row[kc]) === key_(drv)) { hit = rows[i]; break; }
+  if (!hit) return null;
+  const amt = salaryOn_(drv, Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd'));
+  hit.row[sc] = amt || '';
+  sh.getRange(hit.r, sc + 1).setValue(amt || '');
+  return recordOut_(def, rowObj_(head, hit.row));
+}
+
+// Owner: set or change a salary from a date (d.from), edit one row (d.id), or delete one (d.id + d.del).
+function saveSalary(d) {
+  d = d || {};
+  ownerOnly_('change salaries');
+  const drv = properCase_(d.driver);
+  if (!drv) throw new Error('Choose the driver.');
+  let id = str_(d.id), rec = null;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getSheet_(S.DRV_SALARY);
+    const head = ensureHeaders_(sh, SAL_HEADERS);
+    const mine = sheetRows_(sh, head).filter(x => key_(x.o['Driver']) === key_(drv) && str_(x.o['Status']) !== DELETED && str_(x.o['Salary ID']));
+    const by = who_(d);
+    if (d.del) {
+      const x = mine.filter(m => str_(m.o['Salary ID']) === id)[0];
+      if (!x) throw new Error('That salary row was not found. Reload the page and try again.');
+      if (mine.length < 2) throw new Error('This is his only salary row. Edit it instead of deleting it.');
+      x.row[head.indexOf('Status')] = DELETED; x.row[head.indexOf('Updated On')] = new Date(); x.row[head.indexOf('Updated By')] = by;
+      writeRow_(sh, x.r, x.row, -1);
+    } else {
+      const from = parseYmd_(d.from), amt = num_(d.amount);
+      if (!from) throw new Error('Choose the From date.');
+      if (!(amt > 0)) throw new Error('Enter the monthly salary.');
+      if (!id) { const same = mine.filter(m => ymd_(m.o['From Date']) === ymd_(from))[0]; if (same) id = str_(same.o['Salary ID']); }
+      if (id) {
+        const x = mine.filter(m => str_(m.o['Salary ID']) === id)[0];
+        if (!x) throw new Error('That salary row was not found. Reload the page and try again.');
+        x.row[head.indexOf('From Date')] = from; x.row[head.indexOf('Monthly Salary')] = amt;
+        x.row[head.indexOf('Updated On')] = new Date(); x.row[head.indexOf('Updated By')] = by;
+        writeRow_(sh, x.r, x.row, -1);
+      } else {
+        addSalaryRow_(drv, from, amt, by);
+      }
+    }
+    rec = syncDriverSalary_(drv);
+  } finally {
+    lock.releaseLock();
+  }
+  return { sal: salList_(), rec: rec };
+}
+
+// Owner: mark leave (d.from – d.to), change one (d.id), or delete one (d.id + d.del).
+function saveLeave(d) {
+  d = d || {};
+  ownerOnly_('mark leave');
+  const drv = properCase_(d.driver);
+  if (!drv) throw new Error('Choose the driver.');
+  const id = str_(d.id), by = who_(d);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getSheet_(S.DRV_LEAVE);
+    const head = ensureHeaders_(sh, LEAVE_HEADERS);
+    let x = null;
+    if (id) {
+      x = sheetRows_(sh, head).filter(m => str_(m.o['Leave ID']) === id && str_(m.o['Status']) !== DELETED)[0];
+      if (!x) throw new Error('That leave was not found. Reload the page and try again.');
+    }
+    if (d.del) {
+      if (!x) throw new Error('Nothing to delete.');
+      x.row[head.indexOf('Status')] = DELETED; x.row[head.indexOf('Updated On')] = new Date(); x.row[head.indexOf('Updated By')] = by;
+      writeRow_(sh, x.r, x.row, -1);
+    } else {
+      const from = parseYmd_(d.from), to = parseYmd_(d.to);
+      if (!from || !to) throw new Error('Choose the From and To dates.');
+      if (to < from) throw new Error('To must be on or after From.');
+      const vals = { 'Driver': drv, 'From': from, 'To': to, 'Reason': str_(d.reason) };
+      let r, row;
+      if (x) { r = x.r; row = x.row; vals['Updated On'] = new Date(); vals['Updated By'] = by; }
+      else {
+        r = nextRow_(sh, head.length, -1); row = head.map(() => '');
+        vals['Leave ID'] = newId_('L', from, usedIds_(sh, head, 'Leave ID')); vals['Timestamp'] = new Date(); vals['Entered By'] = by;
+      }
+      head.forEach((h, i) => { if (h in vals) row[i] = vals[h]; });
+      writeRow_(sh, r, row, -1);
+      sh.getRange(r, head.indexOf('From') + 1, 1, 2).setNumberFormat(DATE_F);
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return { leave: leaveList_() };
+}
+
+// Drivers that have a Monthly Salary in the Drivers tab but no Driver Salary row yet get their first row,
+// from Joined On (or the date of their first trip, or today). Runs when the owner opens the page.
+function firstSalaryRows_(drivers, trips) {
+  const have = {};
+  salList_().forEach(s => { have[key_(s.driver)] = 1; });
+  const todo = drivers.filter(r => num_(r['Monthly Salary ₹']) > 0 && !have[key_(r['Driver Name'])]);
+  if (!todo.length) return false;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    todo.forEach(r => {
+      const name = r['Driver Name'];
+      let from = r['Joined On'] || '';
+      if (!from) trips.forEach(t => { if (t.date && drivers_(t.driver).some(n => key_(n) === key_(name)) && (!from || t.date < from)) from = t.date; });
+      addSalaryRow_(properCase_(name), parseYmd_(from) || new Date(), num_(r['Monthly Salary ₹']), 'Added from Drivers tab');
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  return true;
+}
+
 function appData_(start) {
   const rec = {}, owner = userEmail_(), defs = mastersFor_(owner);
   Object.keys(defs).forEach(k => {
@@ -962,6 +1277,7 @@ function appData_(start) {
     .concat(trips.map(r => r['Source (From)']), trips.map(r => r['Destination (To)']), trips.map(r => r['Via Location']));
   const live = appTrips_();
   const staff = staffMap_();
+  if (owner) firstSalaryRows_(rec.driver || [], live.trips);
   return {
     biz: CONFIG.BUSINESS_NAME,
     ver: CODE_VERSION,
@@ -981,12 +1297,17 @@ function appData_(start) {
     staffRec: owner ? latestBy_(readTable_(S.STAFF), r => key_(r['Name'])).map(r => recordOut_(STAFF_DEF, r))
       .filter(r => r['Name']).sort((a, b) => a['Name'].localeCompare(b['Name'])) : [],
     staff: uniq_(Object.keys(staff).map(k => staff[k].name)),        // Staff tab only (drivers are not listed)
-    pinStaff: Object.keys(staff).filter(k => staff[k].pin).map(k => staff[k].name)   // names only, PINs never leave the sheet
+    pinStaff: Object.keys(staff).filter(k => staff[k].pin).map(k => staff[k].name),   // names only, PINs never leave the sheet
+    exp: expList_(owner),
+    sal: owner ? salList_() : [],                // salary rows and leave go only to the owner's phone
+    leave: owner ? leaveList_() : [],
+    expTypes: EXP_TYPES,
+    paidBy: PAID_BY
   };
 }
 
 function doGet(e) {
-  const tabs = ['trip', 'payment', 'trips', 'summary', 'party', 'vehicle', 'driver', 'transporter', 'staff'];
+  const tabs = ['trip', 'payment', 'expense', 'trips', 'summary', 'party', 'vehicle', 'driver', 'transporter', 'staff'];
   const f = e && e.parameter && tabs.indexOf(e.parameter.f) >= 0 ? e.parameter.f : 'trip';
   const data = appData_(f);
   data.qs = cleanQs_(e && e.parameter);
@@ -1026,6 +1347,11 @@ function saveMaster(type, d) {
   }
   const ownerSaves = !!userEmail_();
   if (!ownerSaves) def.fields.forEach(f => { if (f.own) delete d[f.h]; });   // staff cannot change salary or EMI
+  let firstSal = 0;
+  if (type === 'driver' && ownerSaves && str_(d['Monthly Salary ₹']) !== '') {
+    if (salList_().some(x => key_(x.driver) === key_(properCase_(d[def.key])))) delete d['Monthly Salary ₹'];   // changed only with Change salary
+    else firstSal = num_(d['Monthly Salary ₹']);
+  }
   const quick = !!d._quick;
   def.fields.forEach(f => {
     if (f.req && (!quick || def.quick.indexOf(f.h) >= 0) && !str_(d[f.h])) throw new Error(f.h + ' is required.');
@@ -1063,6 +1389,7 @@ function saveMaster(type, d) {
     if (!def.noOff && Object.prototype.hasOwnProperty.call(d, OFF_COL)) row[head.indexOf(OFF_COL)] = isOff_(d[OFF_COL]) ? 'Yes' : '';
     writeRow_(sh, r, row, -1);
     def.fields.filter(f => f.type === 'date').forEach(f => sh.getRange(r, head.indexOf(f.h) + 1).setNumberFormat(DATE_F));
+    if (firstSal > 0) addSalaryRow_(name, parseYmd_(d['Joined On']) || new Date(), firstSal, who_(d));
     const obj = {};
     head.forEach((h, i) => { obj[h] = row[i]; });
     out = recordOut_(ownerSaves ? def : stripOwn_(def), obj);
@@ -1086,7 +1413,7 @@ function findDup_(sh, head, same, describe) {
 }
 
 // Saves a new payment, or updates one when d.id is given. A payment is for one trip (d.tripId),
-// or "on account" for the party when no trip is chosen. Expense reduces the balance like a payment.
+// or "on account" for the party when no trip is chosen. A deduction by party reduces the balance like a payment.
 function savePayment(d) {
   d = d || {};
   checkWho_(d);
@@ -1094,7 +1421,7 @@ function savePayment(d) {
   const amt = str_(d.amount) === '' ? 0 : num_(d.amount);
   const exp = str_(d.expense) === '' ? 0 : num_(d.expense);
   if (amt < 0 || exp < 0) throw new Error('Amounts cannot be negative.');
-  if (!(amt > 0 || exp > 0)) throw new Error('Enter the amount received or an expense.');
+  if (!(amt > 0 || exp > 0)) throw new Error('Enter the amount received or a deduction by party.');
   if (amt > 0 && !str_(d.mode)) throw new Error('Choose the payment mode.');
   const tripId = str_(d.tripId);
   let id = str_(d.id);
@@ -1109,7 +1436,7 @@ function savePayment(d) {
       'Party Name': properCase_(d.party),
       'Trip ID': tripId,
       'Amount Received': amt > 0 ? amt : '',
-      'Expense': exp > 0 ? exp : '',
+      'Deduction by Party': exp > 0 ? exp : '',
       'Payment Mode': amt > 0 ? str_(d.mode) : '',
       'Reference / Trip Details': str_(d.ref),
       'Notes': str_(d.notes)
@@ -1125,11 +1452,11 @@ function savePayment(d) {
       if (!d.force) {
         const dup = findDup_(sh, head,
           o => ymd_(o['Payment Date']) === ymd_(vals['Payment Date']) && key_(o['Party Name']) === key_(vals['Party Name']) &&
-            str_(o['Trip ID']) === tripId && num_(o['Amount Received']) === amt && num_(o['Expense']) === exp,
+            str_(o['Trip ID']) === tripId && num_(o['Amount Received']) === amt && payDed_(o) === exp,
           o => fmtD_(toDate_(o['Payment Date'])) + ', ' + str_(o['Party Name']) +
             (str_(o['Trip ID']) ? ', trip ' + str_(o['Trip ID']) : '') +
             (num_(o['Amount Received']) ? ', ₹' + inr_(num_(o['Amount Received'])) + ' ' + str_(o['Payment Mode']) : '') +
-            (num_(o['Expense']) ? ', expense ₹' + inr_(num_(o['Expense'])) : ''));
+            (payDed_(o) ? ', party deduction ₹' + inr_(payDed_(o)) : ''));
         if (dup) return { dup: true, info: dup };
       }
       id = newId_('P', vals['Payment Date'] || new Date(), usedIds_(sh, head, 'Payment ID'));
@@ -1143,7 +1470,7 @@ function savePayment(d) {
     writeRow_(sh, r, row, -1);
     sh.getRange(r, head.indexOf('Payment Date') + 1).setNumberFormat(DATE_F);
     sh.getRange(r, head.indexOf('Amount Received') + 1).setNumberFormat(CUR);
-    sh.getRange(r, head.indexOf('Expense') + 1).setNumberFormat(CUR);
+    sh.getRange(r, head.indexOf('Deduction by Party') + 1).setNumberFormat(CUR);
   } finally {
     lock.releaseLock();
   }
@@ -1312,7 +1639,7 @@ function tripData_() {
     date: toDate_(r['Payment Date']) || toDate_(r['Timestamp']),
     party: str_(r['Party Name']),
     amount: num_(r['Amount Received']),
-    expense: num_(r['Expense']),
+    expense: payDed_(r),
     mode: str_(r['Payment Mode']),
     ref: str_(r['Reference / Trip Details']),
     notes: str_(r['Notes'])
@@ -1499,7 +1826,7 @@ function makeStatementPdf(spec) {
     '<p style="margin:4px 0 12px">' + info.map(x => esc_(x[0]) + ': <b>' + esc_(x[1]) + '</b>').join('<br>') +
     '<br>Period: ' + esc_(period) + '<br>Date: ' + esc_(fmtD_(new Date())) + '</p>' +
     '<table style="border-collapse:collapse;width:100%;font-size:10px"><tr style="background:#1f4e78;color:#fff">' +
-    ['Date', 'Trip no.', 'Route', 'Vehicle', 'Driver', 'Weight (qtl)', 'Rate (Rs./qtl)', 'Freight', 'Advance', 'Paid', 'Expense', 'Pending'].map(th).join('') + '</tr>' +
+    ['Date', 'Trip no.', 'Route', 'Vehicle', 'Driver', 'Weight (qtl)', 'Rate (Rs./qtl)', 'Freight', 'Advance', 'Paid', 'Party ded.', 'Pending'].map(th).join('') + '</tr>' +
     rows.map(t => '<tr><td ' + td + '>' + esc_(fmtD_(t.date)) + '</td><td ' + td + '>' + esc_(t.id) + '</td><td ' + td + '>' +
       esc_(t.from + ' → ' + t.to) + '</td><td ' + td + '>' + esc_(t.vehicle) + '</td><td ' + td + '>' + esc_(t.driver) + '</td>' +
       '<td ' + tdr + '>' + (t.weightRaw === '' ? '' : fmtNum_(t.weightRaw)) + '</td><td ' + tdr + '>' + esc_(rate(t)) + '</td>' +
@@ -1511,7 +1838,7 @@ function makeStatementPdf(spec) {
     '</table>' +
     (pays.length ? '<h3 style="margin:14px 0 4px;font-size:12px">Payments received</h3>' +
       '<table style="border-collapse:collapse;width:100%;font-size:10px"><tr style="background:#1f4e78;color:#fff">' +
-      ['Date', 'Payment no.', 'Against', 'Mode', 'Reference', 'Amount', 'Expense'].map(th).join('') + '</tr>' +
+      ['Date', 'Payment no.', 'Against', 'Mode', 'Reference', 'Amount', 'Party ded.'].map(th).join('') + '</tr>' +
       pays.map(x => '<tr><td ' + td + '>' + esc_(x.p.date ? fmtD_(x.p.date) : '') + '</td><td ' + td + '>' + esc_(x.p.id) + '</td><td ' + td + '>' +
         esc_(x.against) + '</td><td ' + td + '>' + esc_(x.p.mode) + '</td><td ' + td + '>' + esc_(x.p.ref) + '</td><td ' + tdr + '>' +
         fmtNum_(x.p.amount) + '</td><td ' + tdr + '>' + fmtNum_(x.p.expense) + '</td></tr>').join('') + '</table>' : '') +
@@ -1554,7 +1881,7 @@ const APP_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 .w{max-width:480px;margin:0 auto;padding:0 8px 16px}
 .top{position:sticky;top:0;background:#f1f3f6;padding:8px 0 6px;z-index:5}
 .biz{font-size:12px;color:#666;margin:0 2px 6px}
-.tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
 .tabs2{grid-template-columns:repeat(4,1fr);margin-top:6px}
 .tabs2 button{height:30px;font-size:13px}
 .tabs2.five{grid-template-columns:repeat(5,1fr)}
@@ -1574,7 +1901,7 @@ const APP_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 .fhint{font-size:12px;color:#666;margin-top:3px}
 .split{font-size:13px;background:#f1f6fb;border-radius:8px;padding:8px 10px;margin-top:8px}
 .split b{color:#1f4e78}.split .r{display:flex;justify-content:space-between;gap:8px;padding:2px 0}
-.tabs button{height:34px;padding:0 4px;border:1px solid #c8ccd2;border-radius:17px;background:#fff;font-size:14px;color:#333}
+.tabs button{height:34px;padding:0 2px;border:1px solid #c8ccd2;border-radius:17px;background:#fff;font-size:13px;color:#333}
 .tabs .on{background:#1f4e78;color:#fff;border-color:#1f4e78}
 .c{background:#fff;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px}
 h1{font-size:18px;margin:0;font-weight:600}
@@ -1659,6 +1986,19 @@ textarea{height:64px}
 .hbtns{display:flex;gap:12px;align-items:center}
 .dl{display:flex;justify-content:space-between;align-items:baseline}.dl .more{font-size:13px;padding:0}
 .det .row{margin-top:8px}.det .row button{height:44px;font-size:15px}
+.ecol{display:flex;flex-direction:column;gap:10px}
+.chips .more2{border-style:dashed;color:#1f4e78}
+.tcat{font-size:12px;padding:2px 8px;border-radius:10px;background:#e6eef8;color:#1f4e78;white-space:nowrap}
+.tcat.adv{background:#fff3cd;color:#7a5a00}
+.amt{font-weight:700}
+.sumrow{display:flex;justify-content:space-between;gap:8px;font-size:13px;padding:3px 0;border-bottom:1px dashed #eee}
+.sumrow.sub2{color:#777;padding-left:12px;border:0}
+.sumrow.tot{font-weight:700;border-bottom:0;border-top:1px solid #ccc;margin-top:4px;padding-top:6px;color:#1f4e78}
+.plus{color:#155724}.minus{color:#b71c1c}
+.lnk{font-size:12px;white-space:nowrap}.lnk a{color:#1f4e78;cursor:pointer;text-decoration:underline}
+.acct{cursor:default}.acct .hd2 b{color:#1f4e78}
+.mnav{display:flex;gap:4px}.mnav button{height:28px;padding:0 10px;border:1px solid #c8ccd2;border-radius:14px;background:#fff;font-size:12px;color:#1f4e78}
+.xp{font-size:13px;color:#444}
 </style></head><body><div class="w">
 <div class="top"><div class="bizrow"><div class="biz" id="biz"></div><div class="whoTxt" id="whoTxt"></div></div>
 <div class="nameBox" id="nameBox" style="display:none"><label>Who are you? (asked once on this phone)</label>
@@ -1711,9 +2051,9 @@ textarea{height:64px}
 <div class="prev" id="p_prev" style="display:none"></div>
 <div class="g">
 <div><label>Amount received ₹</label><input id="p_amount" type="number" inputmode="decimal" min="0" step="any"></div>
-<div><label>Expense ₹</label><input id="p_expense" type="number" inputmode="decimal" min="0" step="any"></div>
+<div><label>Deduction by party ₹</label><input id="p_expense" type="number" inputmode="decimal" min="0" step="any"></div>
 </div>
-<div class="hint">Expense reduces what is left, for example unloading, shortage or commission. Enter an amount, an expense, or both.</div>
+<div class="hint">Money the party cut from the freight (shortage, unloading, their commission). It reduces what is left. Your own costs (diesel, toll) go on the Expense page.</div>
 <div class="bal"><span>Left after this</span><b id="p_left">–</b></div>
 <div><label id="p_modeLbl">Mode</label><div class="chips" id="p_mode"></div></div>
 <div><label>UTR / cheque no. / bill no.</label><input id="p_ref" autocomplete="off"></div>
@@ -1756,6 +2096,37 @@ textarea{height:64px}
 <div id="s_stmt" class="c" style="display:none"></div>
 </div></div>
 
+<div class="view" id="v_expense"><div class="c">
+<div class="hd2"><h1 id="e_title">Expense</h1><div class="hbtns"><button type="button" class="more" id="e_refresh">Refresh</button></div></div>
+<div class="seg" id="e_seg"><button type="button" id="e_segAdd">+ Add expense</button><button type="button" id="e_segList">Expense list</button></div>
+<div id="e_add" class="ecol">
+<div class="sub" id="e_sub">Running costs (diesel, toll, repairs…) and money given to a driver. Salary and EMI are counted from the Driver and Vehicle pages.</div>
+<div class="g">
+<div><label class="req">Date</label><input type="date" id="e_date"><div class="fut" id="e_dateWarn" style="display:none"></div></div>
+<div><label class="req">Vehicle</label><select id="e_vehicle"></select></div>
+<div class="full"><label>Trip</label><select id="e_trip"></select><div class="fhint" id="e_tripHint"></div></div>
+</div>
+<div><label class="req">Type</label><div class="chips" id="e_type"></div></div>
+<div id="e_forBox" style="display:none"><label class="req">What is it for?</label><div class="chips" id="e_for"></div>
+<div class="fhint">Not counted as a cost (his salary already is). It is taken off what you pay him; see his account on the Driver page.</div></div>
+<div class="g"><div><label class="req">Amount ₹</label><input id="e_amount" type="number" inputmode="decimal" min="0" step="any"></div></div>
+<div id="e_dieselBox" class="g" style="display:none">
+<div><label>Litres</label><input id="e_litres" type="number" inputmode="decimal" min="0" step="any"></div>
+<div><label>Odometer km</label><input id="e_km" type="number" inputmode="numeric" min="0" step="any"></div>
+<div class="full info" id="e_calc"></div></div>
+<div><label>Paid by</label><div class="chips" id="e_paid"></div></div>
+<div id="e_drvBox" style="display:none"><label class="req" id="e_drvLbl">Driver</label><select id="e_driver"></select><div class="fhint" id="e_drvHint"></div></div>
+<div><label>Notes</label><input id="e_notes" autocomplete="off"><div class="fhint">For example: bill number, shop, which tyre.</div></div>
+<div class="row"><button type="button" class="btn2" id="e_cancel" style="display:none">Cancel</button><button type="button" class="save" id="e_save">Save expense</button></div>
+</div>
+<div id="e_list" class="ecol" style="display:none">
+<div class="g"><div><label>Vehicle</label><select id="e_fVeh"></select></div><div><label>Type</label><select id="e_fType"></select></div></div>
+<div class="chips" id="e_fRange"></div>
+<div class="totals" id="e_tot"></div>
+<div id="e_byType"></div>
+<div id="e_rows"></div>
+</div>
+</div></div>
 <div class="view" id="v_party"></div>
 <div class="view" id="v_vehicle"></div>
 <div class="view" id="v_driver"></div>
@@ -1766,7 +2137,7 @@ textarea{height:64px}
 <script>
 var D = __DATA__;
 var sPickInit = '', lPickInit = '';
-var TABS = [['trip','New trip'],['payment','Payment'],['trips','Trip list'],['summary','Summary']];
+var TABS = [['trip','New trip'],['payment','Payment'],['expense','Expense'],['trips','Trip list'],['summary','Summary']];
 var TABS2 = [['party','Party'],['vehicle','Vehicle'],['driver','Driver'],['transporter','Transporter']];
 if (D.staffDef) { D.defs.staff = D.staffDef; D.rec.staff = D.staffRec || []; TABS2.push(['staff','Staff']); }   // owner only
 var NEW = '__new__', ACCT = '__acct__';
@@ -1920,6 +2291,7 @@ function go(t, noReload){
   if (t === 'trips') { renderList(); if (!noReload) reloadTrips(); }
   if (t === 'summary') { $('s_stmt').style.display = 'none'; $('s_main').style.display = 'flex'; renderSummary(); if (!noReload) reloadTrips(); }
   if (Object.prototype.hasOwnProperty.call(D.defs, t) && $('ml_' + t)) showList(t);
+  if (t === 'expense') { eFillSels(); eSeg(eTab); }
   saveState();
 }
 /* ---------- page address keeps the tab and filters, so Refresh and a browser reload come back to them ---------- */
@@ -2109,7 +2481,7 @@ function tripCalc(){
   futWarn('t_date');
   var f = tripFreight();
   $('t_freight').textContent = f === null ? '–' : inr(f);
-  $('t_balLbl').textContent = editTrip ? 'Remaining (after payments and expenses)' : 'Balance';
+  $('t_balLbl').textContent = editTrip ? 'Remaining (after payments and party deductions)' : 'Balance';
   $('t_balance').textContent = f === null ? '–' : '₹' + inr(f - num('t_advance') - (editTrip ? editTrip.paid + editTrip.expense : 0));
 }
 function setTripMode(m){
@@ -2159,7 +2531,7 @@ function startEditTrip(t){
   $('t_fixed').value = t.ftype === 'Fixed amount' ? t.freight : '';
   $('t_advance').value = t.advance;
   tripMore(!!(t.via || t.phone || t.notes));
-  $('t_payinfo').textContent = 'So far for this trip: paid ₹' + inr(t.paid) + ', expense ₹' + inr(t.expense) + '. Payments are changed from Trip list.';
+  $('t_payinfo').textContent = 'So far for this trip: paid ₹' + inr(t.paid) + ', deduction by party ₹' + inr(t.expense) + '. Payments are changed from Trip list.';
   $('t_payinfo').style.display = 'block';
   $('t_save').textContent = 'Update trip'; $('t_cancel').style.display = '';
   tripCalc(); syncCombos(); window.scrollTo(0, 0);
@@ -2238,11 +2610,11 @@ function payCalc(){
       var others = t.pays.filter(function(p){ return !(editPay && p.id === editPay.id); });
       prev = others.length ? (editPay ? 'Other payments for this trip:\\n' : 'Earlier payments for this trip:\\n') + others.map(function(p){
         return fmtShort(p.date) + (p.amount ? ' · ₹' + inr(p.amount) + ' ' + (p.mode.indexOf('Bank') === 0 ? 'Bank' : p.mode) : '') +
-          (p.expense ? ' · expense ₹' + inr(p.expense) : '') + (p.ref ? ' · ' + p.ref : '');
+          (p.expense ? ' · party ded. ₹' + inr(p.expense) : '') + (p.ref ? ' · ' + p.ref : '');
       }).join('\\n') : (editPay ? 'No other payments for this trip.' : 'No earlier payments for this trip.');
       txt = t.from + ' → ' + t.to + ' · ' + fmtDate(t.date) + ' · ' + t.vehicle + '\\n' +
         (t.freight === '' ? 'Freight not entered yet for this trip.' :
-          'Freight ₹' + inr(t.freight) + ' − advance ₹' + inr(t.advance || 0) + ' − paid ₹' + inr(paid) + ' − expense ₹' + inr(ex) + ' = remaining ₹' + inr(base));
+          'Freight ₹' + inr(t.freight) + ' − advance ₹' + inr(t.advance || 0) + ' − paid ₹' + inr(paid) + ' − party ded. ₹' + inr(ex) + ' = remaining ₹' + inr(base));
     }
   } else if (party && party !== NEW) {
     base = (D.pending[norm('party', party)] || 0) + (editPay && norm('party', editPay.party) === norm('party', party) ? mine('amount') + mine('expense') : 0);
@@ -2291,7 +2663,7 @@ $('p_save').onclick = function(){
   if (needWho()) return;
   clearBad($('v_payment'));
   if (markMissing(['p_date','p_party','p_trip']) || $('p_party').value === NEW) { show('Fill the boxes marked in red.', 'err'); return; }
-  if (num('p_amount') <= 0 && num('p_expense') <= 0) { $('p_amount').classList.add('bad'); $('p_expense').classList.add('bad'); show('Enter the amount received or an expense.', 'err'); return; }
+  if (num('p_amount') <= 0 && num('p_expense') <= 0) { $('p_amount').classList.add('bad'); $('p_expense').classList.add('bad'); show('Enter the amount received or a deduction by party.', 'err'); return; }
   if (num('p_amount') > 0 && !payMode) { show('Choose the payment mode.', 'err'); return; }
   var tid = $('p_trip').value;
   var d = { by: WHO, pin: WHO_PIN, id: editPay ? editPay.id : '', date: $('p_date').value, party: $('p_party').value, tripId: tid === ACCT ? '' : tid,
@@ -2309,7 +2681,7 @@ $('p_save').onclick = function(){
             [{ t: 'Save anyway', fn: function(){ send(true); } }, { t: 'Cancel', cls: 'alt' }]);
           return;
         }
-        var txt = 'Payment ' + res.id + (wasEdit ? ' updated.' : ' saved.') + (amt > 0 ? ' ₹' + inr(amt) + ' received.' : '') + (ex > 0 ? ' Expense ₹' + inr(ex) + '.' : '');
+        var txt = 'Payment ' + res.id + (wasEdit ? ' updated.' : ' saved.') + (amt > 0 ? ' ₹' + inr(amt) + ' received.' : '') + (ex > 0 ? ' Deduction by party ₹' + inr(ex) + '.' : '');
         payReset(); clearDraft('pay'); refreshReports();
         if (back) { openId = d.tripId; go('trips', true); }
         reloadTrips();
@@ -2458,8 +2830,12 @@ function card(t){
   c.appendChild(l1);
   c.appendChild(el('div', '', t.party));
   c.appendChild(el('div', 'sub', t.from + (t.via ? ' → ' + t.via : '') + ' → ' + t.to + ' · ' + t.vehicle + ' · ' + t.driver + (t.transporter && t.transporter !== 'Self / Own vehicle' ? ' · ' + t.transporter : '')));
-  c.appendChild(el('div', 'amts', 'Freight ' + money(t.freight) + ' · Adv ' + money(t.advance === '' ? 0 : t.advance) + ' · Paid ₹' + inr(t.paid) + ' · Exp ₹' + inr(t.expense)));
+  c.appendChild(el('div', 'amts', 'Freight ' + money(t.freight) + ' · Adv ' + money(t.advance === '' ? 0 : t.advance) + ' · Paid ₹' + inr(t.paid) + ' · Party ded. ₹' + inr(t.expense)));
   c.appendChild(el('div', 'rem', 'Remaining ' + (t.freight === '' ? '– (freight not entered)' : '₹' + inr(t.remaining))));
+  var tc = 0, ta = 0, tb = {};
+  tripExp(t.id).forEach(function(e){ if (isAdv(e)) ta += e.amt; else if (!isDrvMoney(e)) { tc += e.amt; var k = shortType(e.type); tb[k] = (tb[k] || 0) + e.amt; } });
+  if (tc) c.appendChild(el('div', 'xp', 'Expenses entered ₹' + inr(tc) + ' (' + Object.keys(tb).map(function(k){ return k + ' ' + inr(tb[k]); }).join(' · ') + ')'));
+  if (ta) c.appendChild(el('div', 'xp', 'Driver advance ₹' + inr(ta) + ' (not a cost)'));
   if (t.status === 'Freight not entered') {
     var ab = el('button', 'mini addf', '+ Add freight'); ab.type = 'button';
     ab.onclick = function(ev){ ev.stopPropagation(); var x = c.querySelector('.fq'); if (x) { x.remove(); return; } c.insertBefore(freightPanel(t), ab.nextSibling); };
@@ -2470,7 +2846,7 @@ function card(t){
   det.appendChild(el('div', 'h3', t.pays.length ? 'Payments for this trip' : 'No payments yet for this trip'));
   t.pays.forEach(function(p){
     var r = el('div', 'prow');
-    r.appendChild(el('span', '', fmtShort(p.date) + (p.amount ? ' · ₹' + inr(p.amount) + ' ' + (p.mode.indexOf('Bank') === 0 ? 'Bank' : p.mode) : '') + (p.expense ? ' · exp ₹' + inr(p.expense) : '') + (p.ref ? ' · ' + p.ref : '')));
+    r.appendChild(el('span', '', fmtShort(p.date) + (p.amount ? ' · ₹' + inr(p.amount) + ' ' + (p.mode.indexOf('Bank') === 0 ? 'Bank' : p.mode) : '') + (p.expense ? ' · party ded. ₹' + inr(p.expense) : '') + (p.ref ? ' · ' + p.ref : '')));
     var e = el('button', 'mini', 'Edit'); e.type = 'button';
     e.onclick = function(ev){ ev.stopPropagation(); startEditPayment(p); };
     r.appendChild(e); det.appendChild(r);
@@ -2480,7 +2856,8 @@ function card(t){
   var row = el('div', 'row');
   var eb = el('button', 'btn2', 'Edit trip'); eb.type = 'button'; eb.onclick = function(ev){ ev.stopPropagation(); startEditTrip(t); };
   var pb = el('button', 'save', 'Add payment'); pb.type = 'button'; pb.onclick = function(ev){ ev.stopPropagation(); startPayment(t); };
-  row.appendChild(eb); row.appendChild(pb); det.appendChild(row);
+  var xb = el('button', 'btn2', '+ Expense'); xb.type = 'button'; xb.onclick = function(ev){ ev.stopPropagation(); startExpense(t); };
+  row.appendChild(eb); row.appendChild(xb); row.appendChild(pb); det.appendChild(row);
   c.appendChild(det);
   c.onclick = function(){ det.style.display = det.style.display === 'none' ? 'block' : 'none'; };
   return c;
@@ -2530,8 +2907,9 @@ function buildMaster(type){
   function fillFrom(rec){
     def.fields.forEach(function(f, i){ if (i > 0) setVal($('m_' + type + '_' + i), rec ? rec[f.h] : ''); });
     if (off) off.checked = !!(rec && rec['Not In Use'] === 'Yes');
+    if (type === 'driver') drvFormTweak(rec);
   }
-  function reset(){ def.fields.forEach(function(f, i){ setVal($('m_' + type + '_' + i), ''); }); if (off) off.checked = false; loaded = false; note.style.display = 'none'; save.textContent = label(); clearBad(v); }
+  function reset(){ def.fields.forEach(function(f, i){ setVal($('m_' + type + '_' + i), ''); }); if (off) off.checked = false; loaded = false; note.style.display = 'none'; save.textContent = label(); clearBad(v); if (type === 'driver') drvFormTweak(null); }
   MF[type] = {
     edit: function(name){ reset(); hideMsg(); keyInp.value = name; keyInp.dispatchEvent(new Event('input')); showForm(type); },
     add: function(){ reset(); hideMsg(); showForm(type); keyInp.focus(); }
@@ -2571,6 +2949,16 @@ function buildMaster(type){
 }
 
 
+
+// Driver form: the salary box sets only the first salary; after that it shows the current salary (Change salary on his details).
+function drvFormTweak(rec){
+  var i = -1; D.defs.driver.fields.forEach(function(f, k){ if (f.h === 'Monthly Salary ₹') i = k; });
+  var x = i >= 0 ? $('m_driver_' + i) : null; if (!x) return;
+  var has = !!(rec && salHist(rec['Driver Name']).length);
+  x.readOnly = has; x.style.background = has ? '#f1f3f6' : '';
+  var h = x.parentNode.querySelector('.fhint');
+  if (h) h.textContent = has ? 'Current salary. To change it, open him in the Driver list and tap Change salary, so earlier months keep the old salary.' : 'Saved as his first salary row, from Joined On (or today). Later changes: Change salary on his details.';
+}
 
 /* ---------- master lists: search, sort, details, Edit, Call, WhatsApp, See trips ---------- */
 var ML = {};   // per type: { q: search text, sort, open: key of the opened entry }
@@ -2673,7 +3061,7 @@ function mDetails(type, x){
   });
   if (!g.children.length) g.appendChild(el('div', '', 'No other details saved.'));
   d.appendChild(g);
-  if (type === 'driver' && 'Monthly Salary ₹' in r) d.appendChild(driverCost(r));
+  if (type === 'driver' && def.fields.some(function(f){ return f.h === 'Monthly Salary ₹'; })) d.appendChild(drvAccount(r));   // owner only: staff phones do not get salary fields
   if (type === 'vehicle' && 'Monthly EMI ₹' in r) d.appendChild(vehicleCost(r));
   var a = el('div', 'abtn');
   var ed = el('button', '', 'Edit'); ed.type = 'button'; ed.onclick = function(){ MF[type].edit(name); }; a.appendChild(ed);
@@ -2704,37 +3092,29 @@ function drvSplit(name){
   return { tot: tot, list: order.map(function(v){ return { v: v, n: by[v] }; }) };
 }
 function costRow(box, label, amt, bold){ var r = el('div', 'r'); r.appendChild(el(bold ? 'b' : 'span', '', label)); r.appendChild(el(bold ? 'b' : 'span', '', amt)); box.appendChild(r); }
-function driverCost(r){
-  var box = el('div', 'split'), sal = +r['Monthly Salary ₹'] || 0, bh = +r['Bhatta ₹ per trip'] || 0, name = r['Driver Name'];
-  box.appendChild(el('b', '', 'Cost this month (' + monthLabel() + ')'));
-  if (r['Not In Use'] === 'Yes') { box.appendChild(el('div', '', 'Not in use: salary is not counted.')); return box; }
-  if (!sal && !bh) { box.appendChild(el('div', '', 'No salary or bhatta entered yet. Tap Edit to add them.')); return box; }
-  var sp = drvSplit(name);
-  if (!sp.tot) { costRow(box, 'No trips yet this month → Office / general', '₹' + inr(Math.round(sal))); return box; }
-  sp.list.forEach(function(x){
-    costRow(box, x.v + ' · ' + x.n + ' of ' + sp.tot + ' trips', '₹' + inr(Math.round(sal * x.n / sp.tot)) + (bh ? ' + bhatta ₹' + inr(Math.round(bh * x.n)) : ''));
-  });
-  costRow(box, 'Total', '₹' + inr(Math.round(sal + bh * sp.tot)), true);
-  return box;
-}
 function vehicleCost(r){
-  var box = el('div', 'split'), sum = 0, veh = r['Vehicle Number'], m1 = D.today.slice(0, 7) + '-01';
-  box.appendChild(el('b', '', 'Fixed costs this month (' + monthLabel() + ')'));
+  var box = el('div', 'split'), sum = 0, veh = r['Vehicle Number'], ym = D.today.slice(0, 7), m1 = ym + '-01';
+  box.appendChild(el('b', '', 'Costs this month (' + monthLabel() + ')'));
   var emi = +r['Monthly EMI ₹'] || 0, ends = r['EMI Ends On'] || '';
   if (emi && (!ends || ends >= m1)) { costRow(box, 'EMI (' + (ends ? 'till ' + fmtDate(ends) : 'no end date') + ')', '₹' + inr(emi)); sum += emi; }
   (D.rec.driver || []).forEach(function(d){
-    if (d['Not In Use'] === 'Yes') return;
-    var sal = +d['Monthly Salary ₹'] || 0, bh = +d['Bhatta ₹ per trip'] || 0;
-    if (!sal && !bh) return;
     var sp = drvSplit(d['Driver Name']), mine = 0;
     sp.list.forEach(function(x){ if (norm('vehicle', x.v) === norm('vehicle', veh)) mine = x.n; });
     if (!mine) return;
+    var sal = salMonth(d, ym).total, bh = +d['Bhatta ₹ per trip'] || 0;
+    if (!sal && !bh) return;
     var amt = Math.round(sal * mine / sp.tot + bh * mine);
     costRow(box, d['Driver Name'] + ' salary (' + mine + ' of ' + sp.tot + ' trips)' + (bh ? ' + bhatta' : ''), '₹' + inr(amt)); sum += amt;
   });
-  if (!sum) box.appendChild(el('div', '', r['Ownership'] === 'Own' || !r['Ownership'] ? 'No EMI or driver salary counted yet.' : 'Market vehicle: its cost will be the lorry hire you pay.'));
+  var run = 0, by = {};
+  D.exp.forEach(function(e){
+    if (isDrvMoney(e) || norm('vehicle', e.veh) !== norm('vehicle', veh) || String(e.date).slice(0, 7) !== ym) return;
+    run += e.amt; var k = shortType(e.type); by[k] = (by[k] || 0) + e.amt;
+  });
+  if (run) { costRow(box, 'Running costs (' + Object.keys(by).map(function(k){ return k + ' ' + inr(by[k]); }).join(' · ') + ')', '₹' + inr(run)); sum += run; }
+  if (!sum) box.appendChild(el('div', '', r['Ownership'] === 'Own' || !r['Ownership'] ? 'No EMI, salary or running costs this month yet.' : 'Market vehicle: its cost is the lorry hire you pay (Expense page).'));
   else costRow(box, 'Total', '₹' + inr(sum), true);
-  box.appendChild(el('div', 'fhint', 'Diesel, toll, repairs and other running costs are not included yet.'));
+  box.appendChild(el('div', 'fhint', 'Salary is shared among the vehicles each driver drove this month, by trips. Running costs are the expenses entered on the Expense page.'));
   return box;
 }
 
@@ -2813,11 +3193,11 @@ function renderSummary(){
   var o = tot(rows), k = $('s_kpi');
   k.innerHTML = '';
   [kpi('Trips', String(o.n)), kpi('Weight', qty(o.w) + ' qtl'), kpi('Freight', '₹' + inr(o.f)), kpi('Advance', '₹' + inr(o.a)),
-   kpi('Paid', '₹' + inr(o.p)), kpi('Expense', '₹' + inr(o.e)), kpi(oa ? 'Remaining on trips' : 'Remaining', '₹' + inr(o.r), !oa), kpi('Freight not entered', o.nf + ' trip' + (o.nf === 1 ? '' : 's'))
+   kpi('Paid', '₹' + inr(o.p)), kpi('Deduction by party', '₹' + inr(o.e)), kpi(oa ? 'Remaining on trips' : 'Remaining', '₹' + inr(o.r), !oa), kpi('Freight not entered', o.nf + ' trip' + (o.nf === 1 ? '' : 's'))
   ].concat(oa ? [kpi('Paid on account', '₹' + inr(oa)), kpi('Net remaining', '₹' + inr(o.r - oa), true)] : [])
    .forEach(function(x){ k.appendChild(x); });
   $('s_note').textContent = (df || dt ? 'Trips dated ' + (df ? fmtDate(df) : 'start') + ' to ' + (dt ? fmtDate(dt) : 'today') + '. ' : 'All dates. ') +
-    'Paid and expense are payments entered against these trips.' +
+    'Paid and deduction by party are entered against these trips.' +
     (oa ? ' "Paid on account" is money received without choosing a trip, dated in these dates; net remaining = remaining on trips − paid on account.' : '') +
     (multi ? ' A trip with 2 or 3 drivers is counted under each driver, so the driver rows add up to more than the total.' : '');
   var box = $('s_list'); box.innerHTML = '';
@@ -2869,7 +3249,7 @@ function tripFoot(rows){
   rows.forEach(function(t){ f += t.freight === '' ? 0 : t.freight; a += t.advance === '' ? 0 : t.advance; p += t.paid; e += t.expense; if (t.status === 'Due') r += t.remaining; });
   return ['Total', rows.length + (rows.length === 1 ? ' trip' : ' trips'), '', '', '', '', f, a, p, e, r, ''];
 }
-var TRIP_HEAD = ['Date', 'Trip no.', 'Party', 'Route', 'Vehicle', 'Driver', 'Freight', 'Advance', 'Paid', 'Expense', 'Remaining', 'Status'];
+var TRIP_HEAD = ['Date', 'Trip no.', 'Party', 'Route', 'Vehicle', 'Driver', 'Freight', 'Advance', 'Paid', 'Party ded.', 'Remaining', 'Status'];
 function printPdf(btn, out, spec){
   if (!spec.rows.length) { out.textContent = 'Nothing to print for these filters.'; return; }
   btn.disabled = true; btn.textContent = 'Making PDF…'; out.textContent = '';
@@ -2921,7 +3301,7 @@ $('s_print').onclick = function(){
     cols.push(['Freight', function(t){ return t.freight === '' ? '' : t.freight; }, 'f']);
     cols.push(['Advance', function(t){ return t.advance === '' ? '' : t.advance; }, 'a']);
     cols.push(['Paid', function(t){ return t.paid; }, 'p']);
-    cols.push(['Expense', function(t){ return t.expense; }, 'e']);
+    cols.push(['Party ded.', function(t){ return t.expense; }, 'e']);
     cols.push(['Remaining', function(t){ return t.freight === '' ? '' : t.remaining; }, 'r']);
     cols.push(['Status', function(t){ return t.status; }]);
     cols.push(['Notes', function(t){ return t.notes || ''; }]);
@@ -2938,7 +3318,7 @@ $('s_print').onclick = function(){
   } else {
     var isP = v.by === 'party';
     printPdf($('s_print'), $('s_printOut'), { title: 'Summary by ' + v.lbl, subtitle: sub,
-      head: [v.lbl, 'Trips', 'Weight (qtl)', 'Freight', 'Advance', 'Paid', 'Expense', 'Remaining', 'Freight not entered']
+      head: [v.lbl, 'Trips', 'Weight (qtl)', 'Freight', 'Advance', 'Paid', 'Party ded.', 'Remaining', 'Freight not entered']
         .concat(isP ? ['Paid on account', 'Net remaining', 'Phone', 'Days pending'] : []),
       rows: v.groups.map(function(g){ return [g.name, g.o.n, g.o.w, g.o.f, g.o.a, g.o.p, g.o.e, g.o.r, g.o.nf]
         .concat(isP ? [g.oa, g.net, phoneFor(g.name), daysPending(g.trips)] : []); }),
@@ -3111,7 +3491,7 @@ function showStatement(){
     var l = el('div', 'sl'), a = el('div');
     a.appendChild(el('b', '', fmtShort(t.date) + ' · ' + t.id));
     a.appendChild(el('small', '', t.from + ' → ' + t.to + ' · ' + t.vehicle));
-    a.appendChild(el('small', '', 'Freight ₹' + inr(t.freight) + ' − adv ₹' + inr(t.advance || 0) + ' − paid ₹' + inr(t.paid) + ' − exp ₹' + inr(t.expense)));
+    a.appendChild(el('small', '', 'Freight ₹' + inr(t.freight) + ' − adv ₹' + inr(t.advance || 0) + ' − paid ₹' + inr(t.paid) + ' − party ded. ₹' + inr(t.expense)));
     l.appendChild(a); l.appendChild(el('b', '', '₹' + inr(t.remaining)));
     st.appendChild(l);
   });
@@ -3210,6 +3590,456 @@ function restoreDraft(kind){
 $('t_refresh').onclick = function(){ if ($('t_save').disabled) return; saveDraft('trip'); fullReload($('t_refresh')); };
 $('p_refresh').onclick = function(){ if ($('p_save').disabled) return; saveDraft('pay'); fullReload($('p_refresh')); };
 
+/* ---------- expenses (running costs, driver advances; salary paid and adjustments from the Driver page) ---------- */
+var OFFICE = 'Office / general', FROM_ADV = 'Driver (from advance)', SAL_T = ['Salary paid', 'Salary adjustment'];
+var eTab = 'add', eType = '', ePaid = '', eFor = '', eMore = false, editExp = null, eOpen = '';
+var EF = { veh: '', type: '', range: 'This month' };
+D.exp = D.exp || []; D.sal = D.sal || []; D.leave = D.leave || [];
+function isAdv(e){ return e.type === 'Driver advance'; }
+function isDrvMoney(e){ return e.type === 'Driver advance' || SAL_T.indexOf(e.type) >= 0; }
+function sameName(a, b){ return norm('party', a) === norm('party', b); }
+function tripExp(id){ return D.exp.filter(function(e){ return e.trip && e.trip === id; }); }
+function shortType(t){ return t.split(' ')[0].toLowerCase(); }
+function chipSet(box, list, cur, fn){
+  box.innerHTML = '';
+  list.forEach(function(x){ var b = el('button', x === cur ? 'on' : '', x); b.type = 'button'; b.onclick = function(){ fn(x); }; box.appendChild(b); });
+}
+function selFill(id, items, first){
+  var s = $(id), keep = s.value; s.innerHTML = '';
+  if (first != null) opt(s, '', first);
+  items.forEach(function(x){ opt(s, x[0], x[1]); });
+  s.value = keep; if (s.value !== keep) s.value = '';
+}
+function eVehicles(){ return [[OFFICE, OFFICE]].concat(names('vehicle').map(function(v){ return [v, v]; })); }
+function eFillSels(){
+  selFill('e_vehicle', eVehicles(), 'Choose');
+  selFill('e_driver', names('driver').map(function(v){ return [v, v]; }), 'Choose');
+}
+function eTrips(){
+  var v = $('e_vehicle').value;
+  if (!v || v === OFFICE) return [];
+  return D.trips.filter(function(t){ return norm('vehicle', t.vehicle) === norm('vehicle', v); })
+    .sort(function(a, b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.id < b.id ? 1 : -1); }).slice(0, 30);
+}
+function eTripOpts(pickLatest){
+  var list = eTrips(), v = $('e_vehicle').value, s = $('e_trip'), keep = s.value;
+  s.innerHTML = '';
+  opt(s, '', !v ? 'Choose the vehicle first' : v === OFFICE ? 'Not for a trip' : 'Not for one trip (tyre, insurance…)');
+  list.forEach(function(t){ opt(s, t.id, t.id + ' · ' + fmtShort(t.date) + ' · ' + t.from + ' → ' + t.to + ' · ' + t.driver); });
+  if (pickLatest) s.value = list.length ? list[0].id : '';
+  else { s.value = keep; if (keep && s.value !== keep) { opt(s, keep, keep); s.value = keep; } }
+  $('e_tripHint').textContent = pickLatest && list.length ? 'The latest trip of ' + v + ' is picked for you. Change it if needed.' : '';
+  eTripDriver();
+}
+// The trip's first driver is saved with the expense (and picked in the Driver box).
+function eTripDriver(){
+  var t = findTrip($('e_trip').value), d = t ? drvList(t.driver)[0] : '', shown = eType === 'Driver advance' || ePaid === FROM_ADV;
+  if (shown && $('e_driver').value) return;   // a driver the user chose stays
+  if (d) selVal($('e_driver'), d); else $('e_driver').value = '';
+}
+function eShow(){
+  var all = D.expTypes || [], main = all.slice(0, 7), more = all.slice(7);
+  var list = eMore ? all : main.concat(more.indexOf(eType) >= 0 ? [eType] : []);
+  chipSet($('e_type'), list, eType, function(x){ eType = x; if (x === 'Driver advance' && ePaid === FROM_ADV) ePaid = ''; eShow(); eCalc(); });
+  var mb = el('button', 'more2', eMore ? '− Less' : 'More ▾'); mb.type = 'button'; mb.onclick = function(){ eMore = !eMore; eShow(); }; $('e_type').appendChild(mb);
+  var adv = eType === 'Driver advance';
+  $('e_forBox').style.display = adv ? '' : 'none';
+  chipSet($('e_for'), ['Trip cash', 'Personal'], eFor, function(x){ eFor = x; eShow(); });
+  Array.prototype.forEach.call($('e_for').children, function(b){ b.textContent = b.textContent === 'Trip cash' ? 'Trip cash (to spend on the trip)' : 'Personal (cut from salary)'; });
+  chipSet($('e_paid'), adv ? ['Cash', 'UPI', 'Bank'] : (D.paidBy || []), ePaid, function(x){ ePaid = ePaid === x ? '' : x; eShow(); });
+  var dbox = adv || ePaid === FROM_ADV;
+  $('e_drvBox').style.display = dbox ? '' : 'none';
+  $('e_drvLbl').textContent = adv ? 'Driver' : 'Which driver paid?';
+  $('e_drvHint').textContent = adv ? '' : 'He paid this from the trip cash you gave him. It counts as a cost, and it is added back in his account.';
+  $('e_dieselBox').style.display = eType === 'Diesel' ? 'grid' : 'none';
+}
+// Diesel: km since the last diesel with a km reading for this vehicle, km per litre and ₹ per litre.
+function eCalc(){
+  if (eType !== 'Diesel') return;
+  var v = $('e_vehicle').value, L = num('e_litres'), K = num('e_km'), A = num('e_amount'), last = null;
+  D.exp.forEach(function(e){
+    if (e.type !== 'Diesel' || !e.km || norm('vehicle', e.veh) !== norm('vehicle', v) || (editExp && e.id === editExp.id)) return;
+    if ((!K || e.km < K) && (!last || e.km > last.km)) last = e;
+  });
+  var t = last ? 'Last diesel for ' + v + ' was at ' + inr(last.km) + ' km (' + fmtShort(last.date) + ').' : 'Enter litres and the km reading to track mileage (km per litre).';
+  if (L && K && last && K > last.km) t = (K - last.km) + ' km since the last diesel on ' + qty(L) + ' litres = ' + (Math.round((K - last.km) / L * 10) / 10) + ' km/l';
+  if (L && A) t += ' · ₹' + (Math.round(A / L * 100) / 100) + ' per litre';
+  $('e_calc').textContent = t;
+}
+function eSeg(t){
+  eTab = t;
+  $('e_segAdd').className = t === 'add' ? 'on' : ''; $('e_segList').className = t === 'list' ? 'on' : '';
+  $('e_add').style.display = t === 'add' ? '' : 'none'; $('e_list').style.display = t === 'list' ? '' : 'none';
+  $('e_title').textContent = t === 'add' ? (editExp ? 'Edit expense ' + editExp.id : 'Expense') : 'Expense list';
+  if (t === 'list') renderExpList();
+}
+function eReset(keep){
+  ['e_amount','e_litres','e_km','e_notes'].forEach(function(i){ $(i).value = ''; });
+  if (!keep) { $('e_vehicle').value = ''; $('e_trip').value = ''; $('e_driver').value = ''; }
+  $('e_date').value = keep ? $('e_date').value || D.today : D.today;
+  eType = ''; ePaid = ''; eFor = ''; eMore = false; editExp = null;
+  $('e_save').textContent = 'Save expense'; $('e_cancel').style.display = 'none';
+  clearBad($('v_expense')); eTripOpts(false); eShow(); futWarn('e_date');
+  if (eTab === 'add') $('e_title').textContent = 'Expense';
+}
+function startExpense(t){
+  go('expense'); eSeg('add'); eReset(false);
+  selVal($('e_vehicle'), t.vehicle); eTripOpts(false); $('e_trip').value = t.id; selVal($('e_driver'), drvList(t.driver)[0] || ''); eTripOpts(false);
+  $('e_tripHint').textContent = '';
+  show('Adding an expense for trip ' + t.id + ' (' + t.vehicle + ', ' + t.driver + '). Choose the type and amount.', 'ok');
+}
+function startEditExp(e){
+  go('expense'); eReset(false); editExp = e; eSeg('add');
+  $('e_date').value = e.date; selVal($('e_vehicle'), e.veh); eTripOpts(false);
+  if (e.trip) { $('e_trip').value = e.trip; if ($('e_trip').value !== e.trip) { opt($('e_trip'), e.trip, e.trip); $('e_trip').value = e.trip; } }
+  if (e.drv) selVal($('e_driver'), e.drv);
+  eType = e.type; ePaid = e.paid; eFor = e.purpose; eMore = (D.expTypes || []).indexOf(e.type) >= 7;
+  $('e_amount').value = e.amt; $('e_litres').value = e.litres; $('e_km').value = e.km; $('e_notes').value = e.notes;
+  $('e_save').textContent = 'Update expense'; $('e_cancel').style.display = '';
+  $('e_title').textContent = 'Edit expense ' + e.id; $('e_tripHint').textContent = '';
+  eShow(); eCalc(); futWarn('e_date'); window.scrollTo(0, 0);
+}
+function upsertExp(rec){
+  var i = -1; D.exp.forEach(function(e, k){ if (e.id === rec.id) i = k; });
+  if (i >= 0) D.exp[i] = rec; else D.exp.unshift(rec);
+  D.exp.sort(function(a, b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.id < b.id ? 1 : -1); });
+}
+$('e_segAdd').onclick = function(){ hideMsg(); eSeg('add'); };
+$('e_segList').onclick = function(){ hideMsg(); eSeg('list'); };
+$('e_refresh').onclick = function(){ fullReload($('e_refresh')); };
+$('e_vehicle').addEventListener('change', function(){ eTripOpts(!editExp); eCalc(); });
+$('e_trip').addEventListener('change', function(){ $('e_tripHint').textContent = ''; eTripDriver(); });
+['e_litres','e_km','e_amount'].forEach(function(i){ $(i).addEventListener('input', eCalc); });
+['input','change'].forEach(function(ev){ $('e_date').addEventListener(ev, function(){ futWarn('e_date'); }); });
+$('e_cancel').onclick = function(){ eReset(false); eSeg('list'); };
+$('e_save').onclick = function(){
+  if (needWho()) return;
+  clearBad($('v_expense'));
+  var adv = eType === 'Driver advance', dbox = adv || ePaid === FROM_ADV;
+  if (markMissing(['e_date', 'e_vehicle', 'e_amount'].concat(dbox ? ['e_driver'] : [])) || !eType || num('e_amount') <= 0) {
+    if (num('e_amount') <= 0) $('e_amount').classList.add('bad');
+    show(!eType ? 'Choose the type.' : 'Fill the boxes marked in red.', 'err'); return;
+  }
+  if (adv && !eFor) { show('Choose what the advance is for: Trip cash or Personal.', 'err'); return; }
+  var d = { by: WHO, pin: WHO_PIN, id: editExp ? editExp.id : '', date: $('e_date').value, vehicle: $('e_vehicle').value, trip: $('e_trip').value,
+    type: eType, amount: $('e_amount').value, paid: ePaid, driver: $('e_driver').value, purpose: adv ? eFor : '',
+    litres: eType === 'Diesel' ? $('e_litres').value : '', km: eType === 'Diesel' ? $('e_km').value : '', notes: $('e_notes').value };
+  var b = $('e_save'), label = editExp ? 'Update expense' : 'Save expense', wasEdit = !!editExp;
+  function send(force){
+    d.force = force;
+    busy(b, true, label);
+    google.script.run
+      .withSuccessHandler(function(res){
+        busy(b, false, label);
+        if (res && res.dup) {
+          askBox(b.parentNode, 'This expense looks already saved: ' + res.info + '. Save it again?',
+            [{ t: 'Save anyway', fn: function(){ send(true); } }, { t: 'Cancel', cls: 'alt' }]);
+          return;
+        }
+        var r = res.record; upsertExp(r);
+        var txt = 'Expense ' + r.id + (wasEdit ? ' updated' : ' saved') + ': ₹' + inr(r.amt) + ' ' + r.type + ' · ' + r.veh + (r.trip ? ' · trip ' + r.trip : '') + '.';
+        if (wasEdit) { eReset(false); eOpen = r.id; eSeg('list'); }
+        else { eReset(true); $('e_tripHint').textContent = 'Vehicle and trip are kept for the next expense.'; }
+        renderList();
+        show(txt, 'ok');
+      })
+      .withFailureHandler(function(e){ show('Not saved: ' + errText(e), 'err'); busy(b, false, label); })
+      .saveExpense(d);
+  }
+  if (askFuture('e_date', 'expense', b, function(){ send(false); })) return;
+  send(false);
+};
+['This month', 'Last month', 'Any date'].forEach(function(f){
+  var b = el('button', '', f); b.type = 'button'; b.dataset.r = f;
+  b.onclick = function(){ EF.range = f; eOpen = ''; renderExpList(); };
+  $('e_fRange').appendChild(b);
+});
+$('e_fVeh').addEventListener('change', function(){ EF.veh = $('e_fVeh').value; eOpen = ''; renderExpList(); });
+$('e_fType').addEventListener('change', function(){ EF.type = $('e_fType').value; eOpen = ''; renderExpList(); });
+function renderExpList(){
+  var vs = [[OFFICE, OFFICE]].concat(names('vehicle', true).map(function(v){ return [v, v]; }));
+  selFill('e_fVeh', vs, 'All'); $('e_fVeh').value = EF.veh; if ($('e_fVeh').value !== EF.veh) EF.veh = '';
+  selFill('e_fType', (D.expTypes || []).concat(D.email ? SAL_T : []).map(function(v){ return [v, v]; }), 'All'); $('e_fType').value = EF.type;
+  Array.prototype.forEach.call($('e_fRange').children, function(x){ x.className = x.dataset.r === EF.range ? 'on' : ''; });
+  var rg = EF.range === 'This month' ? monthRange(0) : EF.range === 'Last month' ? monthRange(1) : ['', ''];
+  var rows = D.exp.filter(function(e){
+    if (EF.veh && (e.veh === OFFICE ? OFFICE : norm('vehicle', e.veh)) !== (EF.veh === OFFICE ? OFFICE : norm('vehicle', EF.veh))) return false;
+    if (EF.type && e.type !== EF.type) return false;
+    if (rg[0] && (e.date < rg[0] || e.date > rg[1])) return false;
+    return true;
+  });
+  var cost = 0, adv = 0, sal = 0, by = {};
+  rows.forEach(function(e){
+    if (isAdv(e)) adv += e.amt; else if (SAL_T.indexOf(e.type) >= 0) sal += e.type === 'Salary paid' ? e.amt : 0;
+    else { cost += e.amt; by[e.type] = (by[e.type] || 0) + e.amt; }
+  });
+  $('e_tot').textContent = rows.length + ' entr' + (rows.length === 1 ? 'y' : 'ies') + ' · costs ₹' + inr(cost) +
+    (adv ? ' · driver advances ₹' + inr(adv) + ' (not a cost)' : '') + (sal ? ' · salary paid ₹' + inr(sal) : '');
+  var bt = $('e_byType'); bt.innerHTML = '';
+  var keys = Object.keys(by).sort(function(a, b){ return by[b] - by[a]; });
+  if (keys.length > 1) {
+    var st = el('div', 'st'); st.appendChild(el('b', '', 'Costs by type'));
+    keys.forEach(function(k){ var r = el('div', 'sumrow'); r.appendChild(el('span', '', k)); r.appendChild(el('span', '', '₹' + inr(by[k]))); st.appendChild(r); });
+    bt.appendChild(st);
+  }
+  var box = $('e_rows'); box.innerHTML = '';
+  if (!rows.length) box.appendChild(el('div', 'sub', 'No expenses for these filters.'));
+  rows.slice(0, 200).forEach(function(e){ box.appendChild(expCard(e)); });
+  if (rows.length > 200) box.appendChild(el('div', 'sub', 'Showing the latest 200. Choose a vehicle, type or month to see others.'));
+}
+function expCard(e){
+  var c = el('div', 'trip'), sal = SAL_T.indexOf(e.type) >= 0;
+  var l1 = el('div', 'l1'); l1.appendChild(el('b', '', fmtDate(e.date) + ' · ' + (e.veh || e.drv))); l1.appendChild(el('span', 'amt', (e.amt < 0 ? '−₹' : '₹') + inr(Math.abs(e.amt)))); c.appendChild(l1);
+  var l2 = el('div', 'l1'); l2.appendChild(el('span', 'tcat' + (isDrvMoney(e) ? ' adv' : ''), e.type));
+  if (e.paid) l2.appendChild(el('span', 'lsub', e.paid + (e.paid === FROM_ADV && e.drv ? ': ' + e.drv : '')));
+  c.appendChild(l2);
+  var x = [];
+  if (isAdv(e)) x.push(e.drv + ' · ' + (e.purpose === 'Personal' ? 'Personal (cut from salary)' : 'Trip cash'));
+  if (sal) x.push(e.drv + (e.month ? ' · for ' + ymLabel(e.month) : ''));
+  if (e.trip) x.push('Trip ' + e.trip);
+  if (e.litres !== '' || e.km !== '') x.push((e.litres !== '' ? qty(e.litres) + ' L' : '') + (e.litres !== '' && e.km !== '' ? ' · ' : '') + (e.km !== '' ? inr(e.km) + ' km' : ''));
+  if (e.notes) x.push(e.notes);
+  if (x.length) c.appendChild(el('div', 'lsub', x.join(' · ')));
+  if (eOpen === e.id) {
+    var d = el('div', 'det');
+    d.appendChild(el('div', 'who', e.id + ' · added by ' + (e.by || '–') + (e.upd ? ' · changed by ' + e.upd : '')));
+    var ab = el('div', 'abtn');
+    if (!sal) { var ed = el('button', '', 'Edit'); ed.type = 'button'; ed.onclick = function(){ hideMsg(); startEditExp(e); }; ab.appendChild(ed); }
+    var de = el('button', '', 'Delete'); de.type = 'button'; de.style.color = '#b71c1c';
+    de.onclick = function(){
+      if (needWho()) return;
+      askBox(ab, 'Delete ' + e.id + ' (₹' + inr(e.amt) + ' ' + e.type + ')? It is hidden from lists and totals, and kept in the Expenses sheet marked Deleted.', [
+        { t: 'Yes, delete', fn: function(){
+          busy(de, true, 'Delete');
+          google.script.run
+            .withSuccessHandler(function(){ D.exp = D.exp.filter(function(z){ return z.id !== e.id; }); eOpen = ''; renderExpList(); renderList(); show(e.id + ' deleted.', 'ok'); })
+            .withFailureHandler(function(er){ busy(de, false, 'Delete'); show('Not deleted: ' + errText(er), 'err'); })
+            .saveExpense({ id: e.id, del: 1, by: WHO, pin: WHO_PIN });
+        } }, { t: 'Cancel', cls: 'alt' }]);
+    };
+    ab.appendChild(de);
+    if (sal) d.appendChild(el('div', 'fhint', 'Salary entries are added from the Driver page. To change one, delete it and enter it again there.'));
+    d.appendChild(ab); c.appendChild(d);
+  }
+  c.onclick = function(ev){ if (ev.target.closest('.abtn') || ev.target.closest('#askbox')) return; eOpen = eOpen === e.id ? '' : e.id; renderExpList(); };
+  return c;
+}
+
+/* ---------- driver account: salary (from the Driver Salary rows), leave, bhatta, advances, salary paid ---------- */
+function pad2(n){ return (n < 10 ? '0' : '') + n; }
+function ymAdd(ym, k){ var y = +ym.slice(0, 4), m = +ym.slice(5, 7) + k; while (m < 1) { m += 12; y--; } while (m > 12) { m -= 12; y++; } return y + '-' + pad2(m); }
+function ymLabel(ym){ return MONTHS[+ym.slice(5, 7) - 1] + ' ' + ym.slice(0, 4); }
+function daysIn(ym){ return new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate(); }
+function dayNo(ds){ return +String(ds).slice(8, 10); }
+function salHist(name){ return D.sal.filter(function(s){ return sameName(s.driver, name); }).sort(function(a, b){ return a.from < b.from ? -1 : a.from > b.from ? 1 : 0; }); }
+function drvLeaves(name){ return D.leave.filter(function(l){ return sameName(l.driver, name); }).sort(function(a, b){ return a.from < b.from ? -1 : 1; }); }
+function salOn(name, ds){ var a = 0; salHist(name).forEach(function(h){ if (h.from <= ds) a = h.amt; }); return a; }
+// One month: runs of days with the same salary. Days before Joined On, after Left On and on leave are left out.
+function salMonth(r, ym){
+  var name = r['Driver Name'], hist = salHist(name), lv = drvLeaves(name), n = daysIn(ym), j = r['Joined On'] || '', lo = r['Left On'] || '';
+  var off = r['Not In Use'] === 'Yes' && !lo && ym >= D.today.slice(0, 7);
+  var segs = [], cur = null, total = 0;
+  for (var k = 1; k <= n; k++) {
+    var ds = ym + '-' + pad2(k), rate = 0;
+    hist.forEach(function(h){ if (h.from <= ds) rate = h.amt; });
+    var skip = off || !rate || (j && ds < j) || (lo && ds > lo) || lv.some(function(l){ return ds >= l.from && ds <= l.to; });
+    if (skip) { cur = null; continue; }
+    if (cur && cur.rate === rate && cur.b === k - 1) { cur.b = k; cur.days++; }
+    else { cur = { rate: rate, a: k, b: k, days: 1 }; segs.push(cur); }
+  }
+  segs.forEach(function(x){ x.amt = Math.round(x.rate * x.days / n); total += x.amt; });
+  var m1 = ym + '-01', m2 = ym + '-' + pad2(n);
+  var leaves = lv.filter(function(l){ return l.from <= m2 && l.to >= m1; }).map(function(l){
+    var a = l.from < m1 ? m1 : l.from, b = l.to > m2 ? m2 : l.to;
+    return { l: l, a: a, b: b, k: dayNo(b) - dayNo(a) + 1 };
+  });
+  return { segs: segs, total: total, n: n, leaves: leaves, off: off };
+}
+function drvMonth(r, ym){
+  var name = r['Driver Name'], s = salMonth(r, ym), bh = +r['Bhatta ₹ per trip'] || 0;
+  var trips = recTrips('driver', name).filter(function(t){ return String(t.date).slice(0, 7) === ym; }).length;
+  var mine = D.exp.filter(function(e){ return sameName(e.drv, name); }), inM = function(e){ return String(e.date).slice(0, 7) === ym; };
+  var o = { s: s, bh: bh, trips: trips, adv: [], spent: [], paid: [], adj: [], A: 0, Sp: 0, P: 0, J: 0 };
+  mine.forEach(function(e){
+    if (isAdv(e) && inM(e)) { o.adv.push(e); o.A += e.amt; }
+    else if (e.type === 'Salary paid' && (e.month || String(e.date).slice(0, 7)) === ym) { o.paid.push(e); o.P += e.amt; }
+    else if (e.type === 'Salary adjustment' && e.month === ym) { o.adj.push(e); o.J += e.amt; }
+    else if (!isDrvMoney(e) && e.paid === FROM_ADV && inM(e)) { o.spent.push(e); o.Sp += e.amt; }
+  });
+  o.bal = s.total + bh * trips + o.J - o.A + o.Sp - o.P;
+  return o;
+}
+// The running balance starts in the month of his first driver-money entry (advance, salary paid, adjustment or
+// paid from advance). Months before that are taken as settled, so older salary paid outside the app is not owed again.
+function drvStart(r){
+  var name = r['Driver Name'], c = [];
+  D.exp.forEach(function(e){ if (sameName(e.drv, name) && (isDrvMoney(e) || e.paid === FROM_ADV)) c.push(e.month ? e.month + '-01' : e.date); });
+  c.sort(); return c.length ? c[0].slice(0, 7) : '';
+}
+function broughtFwd(r, ym){
+  var m = drvStart(r), b = 0, g = 0;
+  if (!m || m >= ym) return 0;
+  while (m < ym && g++ < 120) { b += drvMonth(r, m).bal; m = ymAdd(m, 1); }
+  return b;
+}
+var ACM = {};   // per driver: { ym: month shown, mode: '', 'pay', 'leave', 'adjust', 'salary', edit: salary or leave row }
+function acRedraw(){ renderMList('driver'); }
+function acRow(box, label, amt, cls, sign){ var r = el('div', 'sumrow ' + (cls || '')); r.appendChild(el('span', '', label)); r.appendChild(el('span', sign || '', amt)); box.appendChild(r); }
+function money2(n){ return (n < 0 ? '− ₹' : '₹') + inr(Math.abs(n)); }
+function inp(type, val, ph){ var i = document.createElement('input'); i.type = type; if (type === 'number') { i.inputMode = 'decimal'; i.min = '0'; i.step = 'any'; } i.value = val == null ? '' : val; if (ph) i.placeholder = ph; return i; }
+function fbox(label, input, req){ var w = el('div'); w.appendChild(el('label', req ? 'req' : '', label)); w.appendChild(input); return w; }
+function drvAccount(r){
+  var name = r['Driver Name'], k = norm('party', name), st = ACM[k] || (ACM[k] = { ym: D.today.slice(0, 7), mode: '', edit: null });
+  var wrap = el('div', 'acct'); wrap.onclick = function(ev){ ev.stopPropagation(); };
+  var hist = salHist(name), ym = st.ym, o = drvMonth(r, ym), bf = broughtFwd(r, ym);
+  var box = el('div', 'st');
+  var hd = el('div', 'hd2'); hd.appendChild(el('b', '', 'Account — ' + ymLabel(ym)));
+  var nav = el('div', 'mnav');
+  var pv = el('button', '', '◀ ' + MONTHS[+ymAdd(ym, -1).slice(5, 7) - 1]); pv.type = 'button'; pv.onclick = function(){ st.ym = ymAdd(ym, -1); st.mode = ''; acRedraw(); };
+  nav.appendChild(pv);
+  if (ym < D.today.slice(0, 7)) { var nx = el('button', '', MONTHS[+ymAdd(ym, 1).slice(5, 7) - 1] + ' ▶'); nx.type = 'button'; nx.onclick = function(){ st.ym = ymAdd(ym, 1); st.mode = ''; acRedraw(); }; nav.appendChild(nx); }
+  hd.appendChild(nav); box.appendChild(hd);
+  if (!hist.length) {
+    var ns = el('div', 'fut'); ns.style.display = 'block'; ns.appendChild(document.createTextNode('No salary set for ' + name + '. '));
+    var sb = el('button', 'more', 'Set salary'); sb.type = 'button'; sb.onclick = function(){ st.mode = 'salary'; st.edit = null; acRedraw(); };
+    ns.appendChild(sb); box.appendChild(ns);
+  } else if (ym === D.today.slice(0, 7) && !o.trips && r['Not In Use'] !== 'Yes' && !drvLeaves(name).some(function(l){ return l.from <= D.today && l.to >= D.today; })) {
+    var nt = el('div', 'fut'); nt.style.display = 'block'; nt.appendChild(document.createTextNode(name + ' has no trips in ' + ymLabel(ym) + '. Was he on leave? '));
+    var lb = el('button', 'more', 'Mark leave'); lb.type = 'button'; lb.onclick = function(){ st.mode = 'leave'; st.edit = null; acRedraw(); };
+    nt.appendChild(lb); box.appendChild(nt);
+  }
+  if (r['Not In Use'] === 'Yes' && !r['Left On']) box.appendChild(el('div', 'fhint', 'Not in use without a Left On date: salary is not counted from this month. Fill Left On (Edit) so his last month is counted to that day.'));
+  acRow(box, 'Brought forward from ' + ymLabel(ymAdd(ym, -1)), money2(bf), '', bf < 0 ? 'minus' : '');
+  var s = o.s;
+  if (s.segs.length === 1 && s.segs[0].days === s.n) acRow(box, 'Salary ₹' + inr(s.segs[0].rate), '₹' + inr(s.total), '', 'plus');
+  else if (!s.segs.length) acRow(box, 'Salary', '₹0', '', '');
+  else s.segs.forEach(function(x){ acRow(box, 'Salary ₹' + inr(x.rate) + ' × ' + x.days + ' of ' + s.n + ' days (' + (x.a === x.b ? x.a : x.a + '–' + x.b) + ' ' + MONTHS[+ym.slice(5, 7) - 1] + ')', '₹' + inr(x.amt), '', 'plus'); });
+  if (r['Joined On'] && r['Joined On'].slice(0, 7) === ym && r['Joined On'].slice(8) !== '01') acRow(box, 'Joined ' + fmtShort(r['Joined On']), '', 'sub2');
+  if (r['Left On'] && r['Left On'].slice(0, 7) === ym) acRow(box, 'Left ' + fmtShort(r['Left On']), '', 'sub2');
+  s.leaves.forEach(function(x){ acRow(box, 'Leave ' + fmtShort(x.a) + (x.a === x.b ? '' : ' – ' + fmtShort(x.b)) + (x.l.reason ? ' · ' + x.l.reason : '') + ', not counted', x.k + ' day' + (x.k === 1 ? '' : 's'), 'sub2'); });
+  if (o.bh) acRow(box, 'Bhatta ' + o.trips + ' trip' + (o.trips === 1 ? '' : 's') + ' × ₹' + inr(o.bh), '₹' + inr(o.bh * o.trips), '', 'plus');
+  o.adj.forEach(function(e){ acRow(box, 'Adjustment · ' + (e.notes || ''), (e.amt < 0 ? '− ₹' : '+ ₹') + inr(Math.abs(e.amt)), '', e.amt < 0 ? 'minus' : 'plus'); });
+  acRow(box, 'Advances given (' + o.adv.length + ')', '− ₹' + inr(o.A), '', 'minus');
+  o.adv.forEach(function(e){ acRow(box, (e.trip ? e.trip + ' · ' : '') + fmtShort(e.date) + ' · ' + (e.purpose === 'Personal' ? 'personal' : 'trip cash'), '₹' + inr(e.amt), 'sub2'); });
+  acRow(box, 'Spent from advance on trips (' + o.spent.length + ')', '+ ₹' + inr(o.Sp), '', 'plus');
+  o.spent.forEach(function(e){ acRow(box, (e.trip ? e.trip + ' · ' : '') + fmtShort(e.date) + ' · ' + e.type, '₹' + inr(e.amt), 'sub2'); });
+  acRow(box, 'Salary paid (' + o.paid.length + ')', '− ₹' + inr(o.P), '', 'minus');
+  o.paid.forEach(function(e){ acRow(box, e.id + ' · ' + fmtShort(e.date) + (e.paid ? ' · ' + e.paid : ''), '₹' + inr(e.amt), 'sub2'); });
+  var bal = bf + o.bal;
+  acRow(box, bal >= 0 ? 'To pay ' + name + (ym === D.today.slice(0, 7) ? ' this month' : ' for ' + ymLabel(ym)) : name + ' owes you', '₹' + inr(Math.abs(bal)), 'tot');
+  wrap.appendChild(box);
+  var ab = el('div', 'abtn');
+  [['Pay salary', 'pay'], ['Mark leave', 'leave'], ['Adjust salary', 'adjust'], [hist.length ? 'Change salary' : 'Set salary', 'salary']].forEach(function(x){
+    var b = el('button', '', x[0]); b.type = 'button'; b.onclick = function(){ st.mode = st.mode === x[1] && !st.edit ? '' : x[1]; st.edit = null; acRedraw(); }; ab.appendChild(b);
+  });
+  wrap.appendChild(ab);
+  if (st.mode) wrap.appendChild(acForm(r, st, bal));
+  wrap.appendChild(el('div', 'fhint', 'Whatever is left (to pay, or "' + name + ' owes you") is brought forward to the next month. The running balance starts from his first advance or salary paid entered here.'));
+  // salary history and leave, with Edit / Delete
+  var hb = el('div', 'st'); hb.appendChild(el('b', '', 'Salary history'));
+  if (!hist.length) hb.appendChild(el('div', 'lsub', 'None yet.'));
+  hist.slice().reverse().forEach(function(h, i){
+    var rw = el('div', 'sumrow'); rw.appendChild(el('span', '', '₹' + inr(h.amt) + ' from ' + fmtDate(h.from) + (i === 0 ? ' (latest)' : '')));
+    rw.appendChild(links([['Edit', function(){ st.mode = 'salary'; st.edit = h; acRedraw(); }], ['Delete', function(){ acDelete('salary', name, h, rw); }]]));
+    hb.appendChild(rw);
+  });
+  var lv = drvLeaves(name);
+  if (lv.length) {
+    hb.appendChild(el('b', '', 'Leave'));
+    lv.slice().reverse().forEach(function(l){
+      var rw = el('div', 'sumrow'); rw.appendChild(el('span', '', fmtDate(l.from) + ' – ' + fmtDate(l.to) + (l.reason ? ' · ' + l.reason : '')));
+      rw.appendChild(links([['Edit', function(){ st.mode = 'leave'; st.edit = l; acRedraw(); }], ['Delete', function(){ acDelete('leave', name, l, rw); }]]));
+      hb.appendChild(rw);
+    });
+  }
+  wrap.appendChild(hb);
+  return wrap;
+}
+function links(list){
+  var s = el('span', 'lnk');
+  list.forEach(function(x, i){ if (i) s.appendChild(document.createTextNode(' · ')); var a = el('a', '', x[0]); a.onclick = function(ev){ ev.preventDefault(); x[1](); }; s.appendChild(a); });
+  return s;
+}
+function acDone(msg){ acRedraw(); show(msg, 'ok'); }
+function acFail(b, label){ return function(e){ if (b) busy(b, false, label); show('Not saved: ' + errText(e), 'err'); }; }
+function acDelete(kind, name, row, before){
+  if (needWho()) return;
+  var what = kind === 'salary' ? '"₹' + inr(row.amt) + ' from ' + fmtDate(row.from) + '"' : 'leave ' + fmtDate(row.from) + ' – ' + fmtDate(row.to);
+  askBox(before, 'Delete ' + what + ' for ' + name + '? ' + (kind === 'salary' ? 'Days it covered go back to the salary before it.' : 'Those days are counted for salary again.') + ' It is kept in the sheet marked Deleted.', [
+    { t: 'Yes, delete', fn: function(){
+      var d = { by: WHO, pin: WHO_PIN, id: row.id, driver: name, del: 1 };
+      if (kind === 'salary') google.script.run.withSuccessHandler(function(res){ D.sal = res.sal; if (res.rec) upsertRec('driver', res.rec); acDone('Salary row deleted.'); }).withFailureHandler(acFail()).saveSalary(d);
+      else google.script.run.withSuccessHandler(function(res){ D.leave = res.leave; acDone('Leave deleted.'); }).withFailureHandler(acFail()).saveLeave(d);
+    } }, { t: 'Cancel', cls: 'alt' }]);
+}
+function acForm(r, st, bal){
+  var name = r['Driver Name'], f = el('div', 'st'), g = el('div', 'g'), ym = st.ym, mode = st.mode, ed = st.edit;
+  var title = { pay: 'Pay salary to ' + name, leave: (ed ? 'Edit leave — ' : 'Mark leave — ') + name, adjust: 'Adjust salary — ' + name,
+    salary: ed ? 'Edit salary row — ' + name : (salHist(name).length ? 'Change salary — ' : 'Set salary — ') + name }[mode];
+  f.appendChild(el('b', '', title));
+  var a, b2, c, nt, chips = null, pick = { v: '' };
+  if (mode === 'pay') {
+    a = inp('number', bal > 0 ? bal : ''); b2 = inp('month', ym); c = inp('date', D.today);
+    g.appendChild(fbox('Amount ₹', a, 1)); g.appendChild(fbox('For month', b2, 1)); g.appendChild(fbox('Date', c, 1)); f.appendChild(g);
+    pick.v = 'Cash'; chips = el('div', 'chips'); var pw = el('div'); pw.appendChild(el('label', '', 'Paid by')); pw.appendChild(chips); f.appendChild(pw);
+    var drawC = function(){ chipSet(chips, ['Cash', 'UPI', 'Bank'], pick.v, function(x){ pick.v = x; drawC(); }); }; drawC();
+    nt = inp('text', ''); f.appendChild(fbox('Notes', nt));
+    f.appendChild(el('div', 'fhint', 'Filled with what is due. Pay less to pay in parts: the rest stays as "to pay" and is brought forward. Saved in the Expenses sheet as "Salary paid"; not a new cost (his salary is already counted).'));
+  }
+  if (mode === 'leave') {
+    a = inp('date', ed ? ed.from : D.today); b2 = inp('date', ed ? ed.to : D.today);
+    g.appendChild(fbox('From', a, 1)); g.appendChild(fbox('To', b2, 1)); f.appendChild(g);
+    nt = inp('text', ed ? ed.reason : '', 'e.g. went to village, sick'); f.appendChild(fbox('Reason', nt));
+    f.appendChild(el('div', 'fhint', 'Salary is not counted for these days. One entry can cover a few days or several months. Not sure when he is back? Put a far date and edit it when he returns.'));
+  }
+  if (mode === 'adjust') {
+    pick.v = 'Cut (−)'; chips = el('div', 'chips'); f.appendChild(chips);
+    var drawA = function(){ chipSet(chips, ['Cut (−)', 'Extra (+)'], pick.v, function(x){ pick.v = x; drawA(); }); }; drawA();
+    a = inp('number', ''); b2 = inp('month', ym);
+    g.appendChild(fbox('Amount ₹', a, 1)); g.appendChild(fbox('For month', b2, 1)); f.appendChild(g);
+    nt = inp('text', '', 'e.g. side mirror broken, Diwali bonus'); f.appendChild(fbox('Reason', nt, 1));
+    f.appendChild(el('div', 'fhint', 'Only for that one month. A cut lowers his salary cost in profit; extra raises it.'));
+  }
+  if (mode === 'salary') {
+    var first = !salHist(name).length;
+    a = inp('number', ed ? ed.amt : ''); b2 = inp('date', ed ? ed.from : first ? (r['Joined On'] || D.today) : D.today.slice(0, 8) + '01');
+    g.appendChild(fbox(ed ? 'Monthly salary ₹' : 'New monthly salary ₹', a, 1)); g.appendChild(fbox('From date', b2, 1)); f.appendChild(g);
+    f.appendChild(el('div', 'fhint', first ? 'Filled with his Joined On date (or today).' : 'Keep the 1st for a full-month change. Another day (e.g. the 15th) splits that month by days: old salary before it, new from it. Earlier months do not change.'));
+  }
+  var row = el('div', 'abtn'), sv = el('button', '', 'Save'), cn = el('button', '', 'Cancel');
+  sv.type = cn.type = 'button'; sv.style.background = '#1f4e78'; sv.style.color = '#fff';
+  cn.onclick = function(){ st.mode = ''; st.edit = null; acRedraw(); };
+  sv.onclick = function(){
+    if (needWho()) return;
+    var bad = [a, b2].filter(function(x){ return !String(x.value).trim(); });
+    if (mode === 'adjust' && !nt.value.trim()) bad.push(nt);
+    var amtOk = mode === 'leave' || +a.value > 0;
+    if (!amtOk) bad.push(a);
+    bad.forEach(function(x){ x.classList.add('bad'); });
+    if (bad.length) { show('Fill the boxes marked in red.', 'err'); return; }
+    if (mode === 'leave' && b2.value < a.value) { b2.classList.add('bad'); show('To must be on or after From.', 'err'); return; }
+    busy(sv, true, 'Save');
+    var base = { by: WHO, pin: WHO_PIN, driver: name };
+    var done = function(msg){ st.mode = ''; st.edit = null; acDone(msg); };
+    if (mode === 'pay' || mode === 'adjust') {
+      var amt = +a.value * (mode === 'adjust' && pick.v === 'Cut (−)' ? -1 : 1);
+      var d = Object.assign({}, base, { type: mode === 'pay' ? 'Salary paid' : 'Salary adjustment', date: mode === 'pay' ? c.value : D.today, amount: amt, month: b2.value, paid: mode === 'pay' ? pick.v : '', notes: nt.value });
+      google.script.run.withSuccessHandler(function(res){
+        upsertExp(res.record);
+        done((mode === 'pay' ? 'Salary paid to ' + name + ': ₹' + inr(amt) + ' for ' + ymLabel(b2.value) : 'Salary ' + (amt < 0 ? 'cut' : 'extra') + ' of ₹' + inr(Math.abs(amt)) + ' for ' + ymLabel(b2.value)) + ' (' + res.id + ').');
+      }).withFailureHandler(acFail(sv, 'Save')).saveExpense(Object.assign(d, { force: true }));
+    } else if (mode === 'leave') {
+      google.script.run.withSuccessHandler(function(res){ D.leave = res.leave; done('Leave saved for ' + name + ': ' + fmtDate(a.value) + ' – ' + fmtDate(b2.value) + '.'); })
+        .withFailureHandler(acFail(sv, 'Save')).saveLeave(Object.assign({}, base, { id: ed ? ed.id : '', from: a.value, to: b2.value, reason: nt.value }));
+    } else {
+      google.script.run.withSuccessHandler(function(res){ D.sal = res.sal; if (res.rec) upsertRec('driver', res.rec); done('Salary of ' + name + ' is ₹' + inr(+a.value) + ' from ' + fmtDate(b2.value) + '.'); })
+        .withFailureHandler(acFail(sv, 'Save')).saveSalary(Object.assign({}, base, { id: ed ? ed.id : '', from: b2.value, amount: a.value }));
+    }
+  };
+  row.appendChild(sv); row.appendChild(cn); f.appendChild(row);
+  return f;
+}
+
 /* ---------- start ---------- */
 $('biz').textContent = D.biz + ' · forms ' + D.ver;
 $('whoSave').onclick = function(){
@@ -3236,7 +4066,7 @@ showWho();
 ['party','vehicle','driver','transporter'].concat(D.staffDef ? ['staff'] : []).forEach(buildMaster);
 ['party','vehicle','driver','transporter'].concat(D.staffDef ? ['staff'] : []).forEach(refreshType);
 fillList('locs', D.locations); fillList('comms', D.commodities);
-tripReset(); payReset();
+tripReset(); payReset(); eFillSels(); eReset(false); eSeg('add');
 ['t_from','t_to','t_via','t_commodity'].forEach(function(i){ $(i).addEventListener('change', function(){ $(i).value = pc($(i).value); }); });
 document.querySelectorAll('input,select,textarea').forEach(function(e){ e.addEventListener('input', function(){ e.classList.remove('bad'); }); });
 (function(){
@@ -3288,9 +4118,9 @@ function refreshDropdowns() {
  * REPORTS
  * ===================================================================== */
 const PARTY_HEAD = ['Party Name', 'Phone', 'Trips', 'Total Freight', 'Advance Received', 'Payments Received',
-  'Expenses', 'Pending Amount', 'Last Trip', 'Oldest Unpaid Since', 'Days Pending', 'Status', 'WhatsApp Reminder'];
+  'Deductions by Party', 'Pending Amount', 'Last Trip', 'Oldest Unpaid Since', 'Days Pending', 'Status', 'WhatsApp Reminder'];
 const TRIP_SUM_HEAD = ['Trip ID', 'Trip Date', 'Vehicle', 'Driver', 'Party', 'Transporter', 'Route', 'Weight (Quintal)',
-  'Freight', 'Advance', 'Paid', 'Expense', 'Remaining', 'Status'];
+  'Freight', 'Advance', 'Paid', 'Deduction by Party', 'Remaining', 'Status'];
 
 function buildReports() {
   // Step 1 (short, shares the lock with saving): give IDs, add missing masters and read all data.
@@ -3342,6 +4172,11 @@ function buildReports() {
     if (!prop_('CUSTOM_V5')) {          // one-time: Custom Report with the two-driver and Transporter filters
       setupCustomReport_();
       PropertiesService.getScriptProperties().setProperty('CUSTOM_V5', '1');
+      refreshReportFilters_(data.trips);
+    }
+    if (!prop_('CUSTOM_V6')) {          // one-time: "Expense" column renamed "Party Deduction"
+      setupCustomReport_();
+      PropertiesService.getScriptProperties().setProperty('CUSTOM_V6', '1');
       refreshReportFilters_(data.trips);
     }
   } finally {
@@ -3433,7 +4268,7 @@ function groupBy_(trips, field) {
 
 function writeGroup_(sheet, label, groups, withWeight) {
   const head = [label, 'Trips'].concat(withWeight ? ['Total Weight (Quintal)'] : [])
-    .concat(['Total Freight', 'Advance Received', 'Remaining (after payments and expenses)', 'Last Trip']);
+    .concat(['Total Freight', 'Advance Received', 'Remaining (after payments and party deductions)', 'Last Trip']);
   const rows = groups.map(o => [o.name, o.trips].concat(withWeight ? [o.weight] : [])
     .concat([o.freight, o.adv, o.bal, o.last || '']));
   const off = withWeight ? 1 : 0, fm = {};
@@ -3469,7 +4304,7 @@ function writeMonthly_(trips, pays) {
       top ? o.byParty[top].name : '', top ? o.byParty[top].bal : ''];
   });
   writeTable_(S.MONTHLY,
-    ['Month', 'Trips', 'Total Freight', 'Advance Received', 'Payments Received', 'Expenses',
+    ['Month', 'Trips', 'Total Freight', 'Advance Received', 'Payments Received', 'Deductions by Party',
       'Net Added to Pending', 'Party with Biggest Balance', 'Their Balance (freight − advance)'],
     rows, { 1: 'mmm yyyy', 3: CUR, 4: CUR, 5: CUR, 6: CUR, 7: CUR, 9: CUR });
 }

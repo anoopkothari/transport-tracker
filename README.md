@@ -20,13 +20,15 @@ Trips were tracked in a notebook and payments from memory. The goal was somethin
 
 **Mobile forms (open in any phone browser)**
 - **New trip:** in loading order: date (today by default), vehicle, up to 3 drivers, from/to, transporter, party, commodity, weight in quintal × rate (or a fixed amount), advance; freight is calculated automatically. Only the basics are required; weight, rate and advance can be added later.
-- **Payment:** against a specific trip or "on account", with an Expense field. Remaining = freight − advance − payments − expense. On-account payments reduce the party's pending in Summary, the WhatsApp reminder and the statement.
+- **Payment:** against a specific trip or "on account", with a **Deduction by party** field (shortage, damage or other amount the party cuts). Remaining = freight − advance − payments − deduction by party. On-account payments reduce the party's pending in Summary, the WhatsApp reminder and the statement.
 - **Trip list:** view and edit trips, add or edit payments; filter by status, party, driver, vehicle, transporter, date range or text search. Cleared trips are hidden by default.
 - **Summary:** totals by party, driver, vehicle or transporter for any period (last 7/30 days, this/last month, custom dates).
 - **Masters:** Party, Vehicle, Driver, Transporter open as a searchable list: pending amount and trips per party, trips this month per vehicle and driver, red warnings for insurance, permit, fitness, PUC or licence expiring within 30 days. Tap an entry for its details and **Edit**, **Call**, **WhatsApp** (a pending party gets the WhatsApp reminder) and **See trips** (Trip list filtered to it). **+ Add new** here or from inside the Trip and Payment forms.
 - **Not in use:** tick it on a party, vehicle, driver or transporter that is no longer used; it drops out of the New trip and Payment lists, old trips keep the name, and it can be ticked off again.
 - **Staff list (owner only):** add staff and set or change their PINs from the phone; staff phones never see it.
-- **Salary and EMI (owner only):** Driver has Monthly Salary and Bhatta per trip; Vehicle has Monthly EMI and EMI end date. Opening a driver shows this month's salary and bhatta split across the vehicles they drove (by number of trips); opening a vehicle shows its EMI plus its share of driver salaries. Staff phones do not see or change these amounts.
+- **Salary and EMI (owner only):** Driver has Monthly Salary and Bhatta per trip; Vehicle has Monthly EMI and EMI end date. Opening a driver shows this month's salary and bhatta split across the vehicles they drove (by number of trips); opening a vehicle shows its EMI, its share of driver salaries and bhatta, and its running costs from the Expense page. Staff phones do not see or change these amounts.
+- **Expense:** add diesel, toll, repair, tyre, driver advance and other costs against a vehicle; the vehicle's latest trip and driver are picked automatically and can be changed. Diesel takes litres and odometer km and shows km per litre. Paid by Office or Driver (from advance); a driver advance is marked Trip cash or Personal and is not counted as a cost. The List tab filters by vehicle, type and period with totals by type. Edit, or Delete (the row stays in the Expenses tab marked Deleted). Trip cards show the expenses entered for that trip and a **+ Expense** button.
+- **Driver account (owner only):** opening a driver shows each month: salary for the days worked (from the Driver Salary tab, a mid-month change splits the month by days, Joined On / Left On respected), leave days (Driver Leave tab), bhatta × trips, adjustments (cut or extra), advances and money spent from advance, salary paid (part payments allowed) and the balance brought forward. A month with no trips asks "Was he on leave? Mark leave". **Set salary** / **Change salary** add a row to the salary history only when the owner does it; history and leave can be edited or deleted.
 - Type-to-search pickers, so long lists stay easy to use.
 
 **Clean data**
@@ -36,7 +38,7 @@ Trips were tracked in a notebook and payments from memory. The goal was somethin
 - Names saved in proper case ("Sharma Traders"); vehicle numbers in ALL CAPS.
 - Missing master entries created automatically from trips.
 - Every record stores who entered it and who last changed it.
-- Trip IDs like `T20261112-01`, payment IDs like `P20261112-01`.
+- Trip IDs like `T20261112-01`, payment IDs like `P20261112-01`, expense IDs like `E20261112-01`.
 
 **Reports and sharing**
 - Sheet tabs: Dashboard, Trip Summary, Party / Vehicle / Driver / Monthly summaries, and a Custom Report with filters (dates, party, vehicle, driver, transporter).
