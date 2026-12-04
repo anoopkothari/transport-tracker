@@ -28,6 +28,7 @@ Trips were tracked in a notebook and payments from memory. The goal was somethin
 
 **Clean data**
 - Duplicate check ignores capital letters (Deepak = DEEPAK = deepak) and warns on similar names ("Did you mean…?") and repeat trips or payments.
+- A trip or payment dated after today shows a warning under the date and asks "Save it with this date?" before saving, so a wrong future date is caught.
 - Names saved in proper case ("Sharma Traders"); vehicle numbers in ALL CAPS.
 - Missing master entries created automatically from trips.
 - Every record stores who entered it and who last changed it.
@@ -190,4 +191,4 @@ Screenshots use sample data only.
 
 ## Version history
 
-The full history is at the top of `Code.gs`. Current version: **v3.13**.
+The full history is at the top of `Code.gs`. Current version: **v3.16**.

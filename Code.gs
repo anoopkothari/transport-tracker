@@ -1,7 +1,7 @@
 /****************************************************************
  * TRANSPORT FREIGHT TRACKER — Mobile forms + Google Sheets
  *
- * VERSION: v3.15 (22-Nov-2026)
+ * VERSION: v3.16 (04-Dec-2026)
  * To check which version is running:
  *   - Sheet:  🚚 Transport menu → "Code version …" (last item)
  *   - Phone forms: shown at the top, next to the business name
@@ -10,6 +10,8 @@
  *   keep showing the old version).
  *
  * VERSION HISTORY
+ *   v3.16 04-Dec-2026  Future date warning: a trip or payment dated after
+ *                      today shows a warning and asks before saving
  *   v3.15 22-Nov-2026  New trip boxes in loading order: Date, Vehicle,
  *                      Driver, From, To, Transporter, Party, Commodity,
  *                      Weight and Rate, Advance, Freight
@@ -120,7 +122,7 @@ const CONFIG = {
   DOC_EXPIRY_ALERT_DAYS: 30   // insurance / permit / licence alerts
 };
 
-const CODE_VERSION = 'v3.15';   // change this line together with VERSION at the top
+const CODE_VERSION = 'v3.16';   // change this line together with VERSION at the top
 
 const CUR = '₹#,##0;-₹#,##0';
 const DATE_F = 'dd-mmm-yyyy';
@@ -1499,6 +1501,7 @@ textarea{height:64px}
 .pick .alt{background:#fff;color:#333;border-color:#c8ccd2}
 .info{white-space:pre-line}
 .hint{font-size:12px;color:#777;margin-top:-4px}
+.fut{font-size:13px;color:#7a5200;background:#fff3cd;border-radius:6px;padding:4px 8px;margin-top:4px}
 .prev{font-size:13px;color:#333;white-space:pre-line;border:1px solid #e1e4e8;border-radius:8px;padding:8px 10px;line-height:1.5}
 .hd2{display:flex;justify-content:space-between;align-items:center}
 .totals{font-size:13px;color:#444}
@@ -1553,7 +1556,7 @@ textarea{height:64px}
 <div class="view" id="v_trip"><div class="c">
 <div id="t_head"><div class="hd2"><h1 id="t_title">New trip</h1><div class="hbtns"><button type="button" class="more" id="t_refresh">Refresh</button></div></div><div class="sub" id="t_sub"></div></div>
 <div class="g">
-<div><label class="req">Date</label><input type="date" id="t_date"></div>
+<div><label class="req">Date</label><input type="date" id="t_date"><div class="fut" id="t_dateWarn" style="display:none"></div></div>
 <div><label class="req">Vehicle</label><select id="t_vehicle"></select></div>
 <div class="full"><label class="req">Driver</label><select id="t_driver"></select></div>
 <div class="full" id="t_d2box" style="display:none"><div class="dl"><label>Second driver</label><button type="button" class="more" id="t_d2x">Remove</button></div><select id="t_driver2"></select></div>
@@ -1587,7 +1590,7 @@ textarea{height:64px}
 <div class="view" id="v_payment"><div class="c">
 <div id="p_head" class="hd2"><h1 id="p_title">Payment received</h1><div class="hbtns"><button type="button" class="more" id="p_refresh">Refresh</button></div></div>
 <div class="g">
-<div><label class="req">Date</label><input type="date" id="p_date"></div>
+<div><label class="req">Date</label><input type="date" id="p_date"><div class="fut" id="p_dateWarn" style="display:none"></div></div>
 <div><label class="req">Party</label><select id="p_party"></select></div>
 <div class="full"><label class="req">Trip</label><select id="p_trip"></select></div>
 </div>
@@ -1944,7 +1947,25 @@ function tripFreight(){
   if ($('t_weight').value.trim() === '' || $('t_rate').value.trim() === '') return null;
   return Math.round(num('t_weight') * num('t_rate') * 100) / 100;
 }
+/* ---------- future date warning ---------- */
+// Today = the later of the server date at page load and the phone's own date (page may stay open past midnight).
+function nowYmd(){ var b = ymdStr(new Date()); return b > D.today ? b : D.today; }
+function futWarn(id){
+  var v = $(id).value, w = $(id + 'Warn'), fut = !!v && v > nowYmd();
+  w.style.display = fut ? 'block' : 'none';
+  if (fut) w.textContent = '⚠ ' + fmtDate(v) + ' is a future date (today is ' + fmtDate(nowYmd()) + ').';
+  return fut;
+}
+['t_date','p_date'].forEach(function(i){ ['input','change'].forEach(function(ev){ $(i).addEventListener(ev, function(){ futWarn(i); }); }); });
+// Asks before saving a future date. Returns true when the question is shown (save waits for the answer).
+function askFuture(id, what, btn, then){
+  if (!futWarn(id)) return false;
+  askBox(btn.parentNode, 'The ' + what + ' date ' + fmtDate($(id).value) + ' is in the future. Save it with this date?',
+    [{ t: 'Yes, save', fn: then }, { t: 'Change date', cls: 'alt', fn: function(){ $(id).scrollIntoView({ block: 'center' }); $(id).focus(); } }]);
+  return true;
+}
 function tripCalc(){
+  futWarn('t_date');
   var f = tripFreight();
   $('t_freight').textContent = f === null ? '–' : inr(f);
   $('t_balLbl').textContent = editTrip ? 'Remaining (after payments and expenses)' : 'Balance';
@@ -2044,6 +2065,7 @@ $('t_save').onclick = function(){
       .withFailureHandler(function(e){ show('Not saved: ' + errText(e), 'err'); busy(b, false, label); })
       .saveTrip(d);
   }
+  if (askFuture('t_date', 'trip', b, function(){ send(false); })) return;
   send(false);
 };
 
@@ -2063,6 +2085,7 @@ function payTripOpts(keep){
   payCalc();
 }
 function payCalc(){
+  futWarn('p_date');
   var box = $('p_info'), tid = $('p_trip').value, party = $('p_party').value, base = null, txt = '', prev = '';
   var mine = function(f){ return editPay ? editPay[f] : 0; };
   if (tid && tid !== ACCT) {
@@ -2154,6 +2177,7 @@ $('p_save').onclick = function(){
       .withFailureHandler(function(e){ show('Not saved: ' + errText(e), 'err'); busy(b, false, label); })
       .savePayment(d);
   }
+  if (askFuture('p_date', 'payment', b, function(){ send(false); })) return;
   send(false);
 };
 
