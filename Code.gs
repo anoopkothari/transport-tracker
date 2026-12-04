@@ -11,7 +11,9 @@
  *
  * VERSION HISTORY
  *   v3.16 04-Dec-2026  Future date warning: a trip or payment dated after
- *                      today shows a warning and asks before saving
+ *                      today shows a warning and asks before saving;
+ *                      "Who are you?" lists only the Staff tab names
+ *                      (drivers no longer listed)
  *   v3.15 22-Nov-2026  New trip boxes in loading order: Date, Vehicle,
  *                      Driver, From, To, Transporter, Party, Commodity,
  *                      Weight and Rate, Advance, Freight
@@ -896,8 +898,7 @@ function appData_(start) {
     modes: PAY_MODES,
     cc: CONFIG.COUNTRY_CODE,
     email: userEmail_(),
-    staff: uniq_(readTable_(S.STAFF).map(r => properCase_(r['Name']))
-      .concat(readTable_(S.DRIVERS).map(r => properCase_(r['Driver Name']))))
+    staff: uniq_(readTable_(S.STAFF).map(r => properCase_(r['Name'])))   // Staff tab only (drivers are not listed)
   };
 }
 
@@ -1737,7 +1738,7 @@ function pc(s){
 var WHO = '';
 try { WHO = localStorage.getItem('tt_name') || ''; } catch (e) { WHO = ''; }
 // Owner: Google gives the email, nothing is asked. Staff: pick a name from the list once per phone
-// (Staff tab + Driver master). Typing is only used when that list is still empty.
+// (Staff tab only). Typing is only used when that list is still empty.
 function whoList(){
   var s = $('whoSel'), list = D.staff || [];
   s.innerHTML = ''; opt(s, '', 'Choose your name');
