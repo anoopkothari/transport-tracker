@@ -23,7 +23,9 @@ Trips were tracked in a notebook and payments from memory. The goal was somethin
 - **Payment:** against a specific trip or "on account", with an Expense field. Remaining = freight − advance − payments − expense. On-account payments reduce the party's pending in Summary, the WhatsApp reminder and the statement.
 - **Trip list:** view and edit trips, add or edit payments; filter by status, party, driver, vehicle, transporter, date range or text search. Cleared trips are hidden by default.
 - **Summary:** totals by party, driver, vehicle or transporter for any period (last 7/30 days, this/last month, custom dates).
-- **Masters:** Party, Vehicle, Driver, Transporter, with "+ Add new" from inside the Trip and Payment forms.
+- **Masters:** Party, Vehicle, Driver, Transporter open as a searchable list: pending amount and trips per party, trips this month per vehicle and driver, red warnings for insurance, permit, fitness, PUC or licence expiring within 30 days. Tap an entry for its details and **Edit**, **Call**, **WhatsApp** (a pending party gets the WhatsApp reminder) and **See trips** (Trip list filtered to it). **+ Add new** here or from inside the Trip and Payment forms.
+- **Not in use:** tick it on a party, vehicle, driver or transporter that is no longer used; it drops out of the New trip and Payment lists, old trips keep the name, and it can be ticked off again.
+- **Staff list (owner only):** add staff and set or change their PINs from the phone; staff phones never see it.
 - Type-to-search pickers, so long lists stay easy to use.
 
 **Clean data**

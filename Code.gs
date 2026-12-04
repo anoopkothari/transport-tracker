@@ -15,7 +15,12 @@
  *                      "Who are you?" lists only the Staff tab names
  *                      (drivers no longer listed); staff PIN: the owner
  *                      sets a PIN per person in the Staff tab, the phone
- *                      asks it once and every save is checked
+ *                      asks it once and every save is checked;
+ *                      Party, Vehicle, Driver and Transporter open as a
+ *                      searchable list (details, Edit, Call, WhatsApp,
+ *                      See trips, expiry warnings); "Not in use" hides
+ *                      an entry from the dropdowns; owner-only Staff
+ *                      list to add staff and set PINs from the phone
  *   v3.15 22-Nov-2026  New trip boxes in loading order: Date, Vehicle,
  *                      Driver, From, To, Transporter, Party, Commodity,
  *                      Weight and Rate, Advance, Freight
@@ -705,6 +710,21 @@ const APP_MASTERS = {
   }
 };
 
+// Staff list (owner only): the names shown in "Who are you?" and their PINs.
+const STAFF_DEF = {
+  sheet: S.STAFF, label: 'Staff', key: 'Name', quick: ['Name'], noOff: 1, owner: 1,
+  fields: [
+    { h: 'Name', req: 1, proper: 1 },
+    { h: 'Phone', type: 'tel' },
+    { h: 'PIN', pin: 1 },
+    { h: 'Notes', full: 1, area: 1 }
+  ]
+};
+// "Not in use" column on Parties, Vehicles, Drivers and Transporters: 'Yes' hides the entry from the dropdowns.
+const OFF_COL = 'Not In Use';
+function masterDef_(type) { return type === 'staff' ? STAFF_DEF : APP_MASTERS[type]; }
+function isOff_(v) { return /^(yes|y|true|1)$/i.test(str_(v)); }
+
 // Run ONCE after deploying the web app: switches all 6 forms to the mobile forms.
 function upgradeToMobileForms() {
   const props = PropertiesService.getScriptProperties();
@@ -908,6 +928,7 @@ function recordOut_(def, r) {
     const v = r[f.h];
     o[f.h] = f.type === 'date' ? ymd_(v) : f.upper ? normVehicle_(v) : str_(v);
   });
+  if (!def.noOff) o[OFF_COL] = isOff_(r[OFF_COL]) ? 'Yes' : '';
   return o;
 }
 
@@ -927,6 +948,7 @@ function appData_(start) {
     .concat(trips.map(r => r['Source (From)']), trips.map(r => r['Destination (To)']), trips.map(r => r['Via Location']));
   const live = appTrips_();
   const staff = staffMap_();
+  const owner = userEmail_();
   return {
     biz: CONFIG.BUSINESS_NAME,
     ver: CODE_VERSION,
@@ -941,14 +963,17 @@ function appData_(start) {
     commodities: uniq_(readTable_(S.COMMODITIES).map(r => r['Commodity']).concat(trips.map(r => r['Commodity']))),
     modes: PAY_MODES,
     cc: CONFIG.COUNTRY_CODE,
-    email: userEmail_(),
+    email: owner,
+    staffDef: owner ? STAFF_DEF : null,          // the Staff list (with PINs) goes only to the owner's phone
+    staffRec: owner ? latestBy_(readTable_(S.STAFF), r => key_(r['Name'])).map(r => recordOut_(STAFF_DEF, r))
+      .filter(r => r['Name']).sort((a, b) => a['Name'].localeCompare(b['Name'])) : [],
     staff: uniq_(Object.keys(staff).map(k => staff[k].name)),        // Staff tab only (drivers are not listed)
     pinStaff: Object.keys(staff).filter(k => staff[k].pin).map(k => staff[k].name)   // names only, PINs never leave the sheet
   };
 }
 
 function doGet(e) {
-  const tabs = ['trip', 'payment', 'trips', 'summary', 'party', 'vehicle', 'driver', 'transporter'];
+  const tabs = ['trip', 'payment', 'trips', 'summary', 'party', 'vehicle', 'driver', 'transporter', 'staff'];
   const f = e && e.parameter && tabs.indexOf(e.parameter.f) >= 0 ? e.parameter.f : 'trip';
   const data = appData_(f);
   data.qs = cleanQs_(e && e.parameter);
@@ -974,13 +999,18 @@ function refreshAfterSave() {
   try { buildReports(); } catch (e) { Logger.log('Reports not refreshed: ' + e); }
 }
 
-// Save or update a master entry (party, vehicle, driver, transporter).
+// Save or update a master entry (party, vehicle, driver, transporter, or staff for the owner).
 // An existing name or vehicle number is updated in place; a new one is added.
 function saveMaster(type, d) {
-  checkWho_(d);
-  const def = APP_MASTERS[type];
-  if (!def) throw new Error('Unknown form.');
   d = d || {};
+  checkWho_(d);
+  const def = masterDef_(type);
+  if (!def) throw new Error('Unknown form.');
+  if (def.owner) {
+    if (!userEmail_()) throw new Error('Only the owner can change the Staff list.');
+    staffMap_();                                   // makes sure the PIN column keeps a leading 0
+    if (str_(d['PIN']) && !/^\d{4,8}$/.test(str_(d['PIN']))) throw new Error('PIN must be 4 to 8 digits.');
+  }
   const quick = !!d._quick;
   def.fields.forEach(f => {
     if (f.req && (!quick || def.quick.indexOf(f.h) >= 0) && !str_(d[f.h])) throw new Error(f.h + ' is required.');
@@ -993,7 +1023,7 @@ function saveMaster(type, d) {
   lock.waitLock(20000);
   try {
     const sh = getSheet_(def.sheet);
-    const head = ensureHeaders_(sh, ['Timestamp'].concat(def.fields.map(f => f.h), ['Entered By', 'Updated By']));
+    const head = ensureHeaders_(sh, ['Timestamp'].concat(def.fields.map(f => f.h), def.noOff ? [] : [OFF_COL], ['Entered By', 'Updated By']));
     const kc = head.indexOf(def.key);
     const n = sh.getLastRow();
     let r = 0, row = null;
@@ -1015,6 +1045,7 @@ function saveMaster(type, d) {
       if (f.h === def.key) row[kc] = name;
       else if (Object.prototype.hasOwnProperty.call(d, f.h)) row[head.indexOf(f.h)] = cellVal_(f, d[f.h]);
     });
+    if (!def.noOff && Object.prototype.hasOwnProperty.call(d, OFF_COL)) row[head.indexOf(OFF_COL)] = isOff_(d[OFF_COL]) ? 'Yes' : '';
     writeRow_(sh, r, row, -1);
     def.fields.filter(f => f.type === 'date').forEach(f => sh.getRange(r, head.indexOf(f.h) + 1).setNumberFormat(DATE_F));
     const obj = {};
@@ -1511,6 +1542,20 @@ const APP_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 .tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
 .tabs2{grid-template-columns:repeat(4,1fr);margin-top:6px}
 .tabs2 button{height:30px;font-size:13px}
+.tabs2.five{grid-template-columns:repeat(5,1fr)}
+.pill.grey{background:#eee;color:#555}
+.moff{opacity:.55}
+.lsub{font-size:13px;color:#555}
+.warn{font-size:12px;color:#b71c1c;font-weight:600}
+.dgrid{display:grid;grid-template-columns:110px 1fr;gap:3px 8px;font-size:13px}.dgrid div:nth-child(odd){color:#777}.dgrid div{overflow-wrap:anywhere}
+.abtn{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.abtn button,.abtn a{flex:1;min-width:70px;height:38px;border:1px solid #c8ccd2;border-radius:8px;background:#fff;font-size:14px;color:#1f4e78;display:flex;align-items:center;justify-content:center;text-decoration:none;padding:0 6px}
+.abtn .wa2{background:#1f8b4c;color:#fff;border-color:#1f8b4c}
+.tick{display:flex;align-items:center;gap:8px;font-size:14px;padding:8px;border:1px solid #e1e4e8;border-radius:8px;color:#333;margin:0}
+.tick input{width:20px;height:20px;flex:0 0 20px}
+.sorts{display:flex;gap:6px;align-items:center;font-size:12px;color:#666}
+.sorts button{height:28px;padding:0 10px;border:1px solid #c8ccd2;border-radius:14px;background:#fff;font-size:12px;color:#333}
+.sorts .on{background:#1f4e78;color:#fff;border-color:#1f4e78}
 .tabs button{height:34px;padding:0 4px;border:1px solid #c8ccd2;border-radius:17px;background:#fff;font-size:14px;color:#333}
 .tabs .on{background:#1f4e78;color:#fff;border-color:#1f4e78}
 .c{background:#fff;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px}
@@ -1697,6 +1742,7 @@ textarea{height:64px}
 <div class="view" id="v_vehicle"></div>
 <div class="view" id="v_driver"></div>
 <div class="view" id="v_transporter"></div>
+<div class="view" id="v_staff"></div>
 <datalist id="locs"></datalist><datalist id="comms"></datalist>
 </div>
 <script>
@@ -1704,6 +1750,7 @@ var D = __DATA__;
 var sPickInit = '', lPickInit = '';
 var TABS = [['trip','New trip'],['payment','Payment'],['trips','Trip list'],['summary','Summary']];
 var TABS2 = [['party','Party'],['vehicle','Vehicle'],['driver','Driver'],['transporter','Transporter']];
+if (D.staffDef) { D.defs.staff = D.staffDef; D.rec.staff = D.staffRec || []; TABS2.push(['staff','Staff']); }   // owner only
 var NEW = '__new__', ACCT = '__acct__';
 var SELS = { t_vehicle: 'vehicle', t_driver: 'driver', t_driver2: 'driver', t_driver3: 'driver', t_party: 'party', t_transporter: 'transporter', p_party: 'party' };
 var FILTERS = ['Not cleared', 'Due', 'Freight not entered', 'Cleared', 'All'];
@@ -1718,7 +1765,8 @@ function inr(x){ return Math.round(x).toLocaleString('en-IN'); }
 function qty(x){ return Number(x || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 }); }
 function num(id){ var v = parseFloat($(id).value); return isNaN(v) ? 0 : v; }
 function norm(type, s){ s = String(s || '').trim(); return type === 'vehicle' ? s.toUpperCase().replace(/[\\s-]/g, '') : s.toLowerCase().replace(/\\s+/g, ' '); }
-function names(type){ var k = D.defs[type].key; return D.rec[type].map(function(r){ return r[k]; }); }
+// Names for a dropdown; entries marked "Not in use" are left out unless all is true.
+function names(type, all){ var k = D.defs[type].key; return D.rec[type].filter(function(r){ return all || r['Not In Use'] !== 'Yes'; }).map(function(r){ return r[k]; }); }
 function findRec(type, name){ var k = D.defs[type].key, n = norm(type, name); for (var i = 0; i < D.rec[type].length; i++) if (norm(type, D.rec[type][i][k]) === n) return D.rec[type][i]; return null; }
 function opt(s, v, t){ var o = document.createElement('option'); o.value = v; o.textContent = t; s.appendChild(o); }
 function show(t, cls){ var m = $('msg'); m.textContent = t; m.className = 'msg ' + cls; m.style.display = 'block'; window.scrollTo(0, 0); }
@@ -1853,6 +1901,7 @@ function go(t, noReload){
   var a = $('askbox'); if (a) a.remove();
   if (t === 'trips') { renderList(); if (!noReload) reloadTrips(); }
   if (t === 'summary') { $('s_stmt').style.display = 'none'; $('s_main').style.display = 'flex'; renderSummary(); if (!noReload) reloadTrips(); }
+  if (Object.prototype.hasOwnProperty.call(D.defs, t) && $('ml_' + t)) showList(t);
   saveState();
 }
 /* ---------- page address keeps the tab and filters, so Refresh and a browser reload come back to them ---------- */
@@ -1892,6 +1941,7 @@ function fullReload(btn){
     b.onclick = function(){ go(x[0]); }; $(g[1]).appendChild(b);
   });
 });
+if (D.staffDef) $('tabs2').classList.add('five');
 
 function reloadTrips(cb){
   $('l_tot').textContent = 'Refreshing…';
@@ -1914,7 +1964,7 @@ function fillSel(id){
 function refreshType(type){
   Object.keys(SELS).forEach(function(id){ if (SELS[id] === type) fillSel(id); });
   var dl = $('dl_' + type);
-  if (dl) { dl.innerHTML = ''; names(type).forEach(function(v){ opt(dl, v, v); }); }
+  if (dl) { dl.innerHTML = ''; names(type, true).forEach(function(v){ opt(dl, v, v); }); }
 }
 function upsertRec(type, rec){
   var k = D.defs[type].key, n = norm(type, rec[k]), list = D.rec[type], done = false;
@@ -1941,6 +1991,7 @@ function field(f, id){
     inp.type = { number: 'number', date: 'date', tel: 'tel', email: 'email' }[f.type] || 'text';
     if (f.type === 'number') { inp.inputMode = 'decimal'; inp.min = '0'; inp.step = 'any'; }
     if (f.type === 'tel') inp.inputMode = 'tel';
+    if (f.pin) { inp.inputMode = 'numeric'; inp.maxLength = 8; inp.placeholder = '4 to 8 digits, blank = no PIN'; }
     inp.autocomplete = 'off';
     if (f.upper) inp.style.textTransform = 'uppercase';
     if (f.upper) inp.addEventListener('change', function(){ inp.value = inp.value.toUpperCase().replace(/[\\s-]/g, ''); });
@@ -2417,11 +2468,15 @@ function card(t){
 }
 
 /* ---------- master forms (Party, Vehicle, Driver, Transporter) ---------- */
+var MF = {};   // per master type: { edit(name), add() } to open its form from the list
 function buildMaster(type){
   var def = D.defs[type], v = $('v_' + type);
-  var c = document.createElement('div'); c.className = 'c'; v.appendChild(c);
+  var lc = document.createElement('div'); lc.className = 'c'; lc.id = 'ml_' + type; v.appendChild(lc);
+  var c = document.createElement('div'); c.className = 'c'; c.id = 'mf_' + type; c.style.display = 'none'; v.appendChild(c);
   var hd = document.createElement('div');
-  var h = document.createElement('h1'); h.textContent = def.label + ' master'; hd.appendChild(h);
+  var top = el('div', 'hd2'), h = el('h1', '', def.label + ' master'); top.appendChild(h);
+  var back = el('button', 'more', '← Back to list'); back.type = 'button'; back.onclick = function(){ hideMsg(); showList(type); window.scrollTo(0, 0); };
+  top.appendChild(back); hd.appendChild(top);
   var sub = document.createElement('div'); sub.className = 'sub'; sub.textContent = 'Type or pick an existing ' + def.label.toLowerCase() + ' to edit it, or enter a new one.'; hd.appendChild(sub);
   c.appendChild(hd);
   var note = document.createElement('div'); note.className = 'note'; note.style.display = 'none'; note.id = 'note_' + type; c.appendChild(note);
@@ -2438,6 +2493,12 @@ function buildMaster(type){
     target.appendChild(field(f, 'm_' + type + '_' + i));
   });
   if (moreNames.length) { c.appendChild(mb); c.appendChild(mg); }
+  var off = null;
+  if (!def.noOff) {
+    var tk = el('label', 'tick'); off = document.createElement('input'); off.type = 'checkbox'; off.id = 'm_' + type + '_off';
+    tk.appendChild(off); tk.appendChild(document.createTextNode('Not in use (hidden from the New trip and Payment lists; old trips keep the name)'));
+    c.appendChild(tk);
+  }
   var dl = document.createElement('datalist'); dl.id = 'dl_' + type; c.appendChild(dl);
   var keyInp = $('m_' + type + '_0'); keyInp.setAttribute('list', 'dl_' + type);
   var row = document.createElement('div'); row.className = 'row';
@@ -2449,8 +2510,13 @@ function buildMaster(type){
   function label(){ return (loaded ? 'Update ' : 'Save ') + def.label.toLowerCase(); }
   function fillFrom(rec){
     def.fields.forEach(function(f, i){ if (i > 0) setVal($('m_' + type + '_' + i), rec ? rec[f.h] : ''); });
+    if (off) off.checked = !!(rec && rec['Not In Use'] === 'Yes');
   }
-  function reset(){ def.fields.forEach(function(f, i){ setVal($('m_' + type + '_' + i), ''); }); loaded = false; note.style.display = 'none'; save.textContent = label(); clearBad(v); }
+  function reset(){ def.fields.forEach(function(f, i){ setVal($('m_' + type + '_' + i), ''); }); if (off) off.checked = false; loaded = false; note.style.display = 'none'; save.textContent = label(); clearBad(v); }
+  MF[type] = {
+    edit: function(name){ reset(); hideMsg(); keyInp.value = name; keyInp.dispatchEvent(new Event('input')); showForm(type); },
+    add: function(){ reset(); hideMsg(); showForm(type); keyInp.focus(); }
+  };
   keyInp.addEventListener('input', function(){
     var rec = findRec(type, keyInp.value);
     if (rec) {
@@ -2475,16 +2541,143 @@ function buildMaster(type){
       return;
     }
     var d = { by: WHO, pin: WHO_PIN }; def.fields.forEach(function(f, i){ d[f.h] = $('m_' + type + '_' + i).value; });
+    if (off) d['Not In Use'] = off.checked ? 'Yes' : '';
     var txt = label();
     busy(save, true, txt);
     google.script.run
-      .withSuccessHandler(function(res){ upsertRec(type, res.record); show((res.updated ? 'Updated ' : 'Added ') + def.label.toLowerCase() + ' ' + res.name + '.', 'ok'); busy(save, false, txt); reset(); refreshReports(); })
+      .withSuccessHandler(function(res){ upsertRec(type, res.record); busy(save, false, txt); reset(); refreshReports(); showList(type); window.scrollTo(0, 0); show((res.updated ? 'Updated ' : 'Added ') + def.label.toLowerCase() + ' ' + res.name + '.', 'ok'); })
       .withFailureHandler(function(e){ show('Not saved: ' + errText(e), 'err'); busy(save, false, txt); })
       .saveMaster(type, d);
   }
 }
 
 
+
+/* ---------- master lists: search, sort, details, Edit, Call, WhatsApp, See trips ---------- */
+var ML = {};   // per type: { q: search text, sort, open: key of the opened entry }
+var MSORT = { party: [['name', 'Name'], ['pend', 'Pending']], vehicle: [['name', 'Number'], ['exp', 'Expiring first']] };
+var MPLURAL = { party: 'Parties', vehicle: 'Vehicles', driver: 'Drivers', transporter: 'Transporters', staff: 'Staff' };
+var EXPF = { vehicle: ['Insurance Expiry', 'Permit Expiry', 'Fitness Expiry', 'PUC Expiry'], driver: ['Licence Expiry'] };
+function showList(type){ $('mf_' + type).style.display = 'none'; $('ml_' + type).style.display = ''; renderMList(type); }
+function showForm(type){ $('ml_' + type).style.display = 'none'; $('mf_' + type).style.display = ''; window.scrollTo(0, 0); }
+function dayDiff(ymd){ var a = String(ymd).split('-'), b = D.today.split('-'); return Math.round((new Date(+a[0], +a[1] - 1, +a[2]) - new Date(+b[0], +b[1] - 1, +b[2])) / 864e5); }
+// Documents expired or expiring within 30 days, soonest first.
+function expWarn(type, r){
+  var out = [];
+  (EXPF[type] || []).forEach(function(k){
+    var v = r[k]; if (!v) return;
+    var d = dayDiff(v), nm = k.replace(' Expiry', '');
+    if (d < 0) out.push({ d: d, t: nm + ' expired ' + fmtDate(v) });
+    else if (d <= 30) out.push({ d: d, t: nm + ' expires ' + fmtDate(v) + ' (' + (d === 0 ? 'today' : d + (d === 1 ? ' day' : ' days')) + ')' });
+  });
+  return out.sort(function(a, b){ return a.d - b.d; });
+}
+function recTrips(type, name){
+  if (type === 'staff') return [];
+  return D.trips.filter(function(t){
+    if (type === 'driver') return drvList(t.driver).some(function(n){ return norm('party', n) === norm('party', name); });
+    if (type === 'vehicle') return norm('vehicle', t.vehicle) === norm('vehicle', name);
+    return norm('party', t[type]) === norm('party', name);
+  });
+}
+function nTrips(n){ return n + ' trip' + (n === 1 ? '' : 's'); }
+function renderMList(type){
+  var def = D.defs[type], k = def.key, st = ML[type] || (ML[type] = { q: '', sort: 'name', open: '' });
+  var box = $('ml_' + type); box.innerHTML = '';
+  var hd = el('div', 'hd2'); hd.appendChild(el('h1', '', MPLURAL[type] + ' (' + D.rec[type].length + ')'));
+  var add = el('button', 'more', '+ Add new'); add.type = 'button'; add.onclick = function(){ MF[type].add(); }; hd.appendChild(add);
+  box.appendChild(hd);
+  if (type === 'staff') box.appendChild(el('div', 'sub', 'Only you (the owner) see this list. Staff choose these names in "Who are you?"; a PIN is asked once on their phone.'));
+  var s = el('input'); s.type = 'search'; s.value = st.q;
+  s.placeholder = type === 'vehicle' ? 'Search vehicle number, type…' : 'Search name, phone' + (type === 'party' ? ', city' : '') + '…';
+  s.addEventListener('input', function(){ st.q = s.value; st.open = ''; draw(); });
+  box.appendChild(s);
+  if (MSORT[type]) {
+    var so = el('div', 'sorts'); so.appendChild(el('span', '', 'Sort:'));
+    MSORT[type].forEach(function(x){
+      var b = el('button', x[0] === st.sort ? 'on' : '', x[1]); b.type = 'button';
+      b.onclick = function(){ st.sort = x[0]; renderMList(type); };
+      so.appendChild(b);
+    });
+    box.appendChild(so);
+  }
+  var list = el('div'); box.appendChild(list);
+  var month = D.today.slice(0, 8) + '01';
+  function draw(){
+    list.innerHTML = '';
+    var q = st.q.trim().toLowerCase();
+    var rows = D.rec[type].filter(function(r){
+      return !q || def.fields.filter(function(f){ return !f.pin; }).map(function(f){ return r[f.h] || ''; }).join(' ').toLowerCase().indexOf(q) >= 0;
+    }).map(function(r){
+      var tr = recTrips(type, r[k]);
+      return { r: r, tr: tr, off: r['Not In Use'] === 'Yes', pend: type === 'party' ? (D.pending[norm('party', r[k])] || 0) : 0, w: expWarn(type, r) };
+    });
+    rows.sort(function(a, b){
+      if (a.off !== b.off) return a.off ? 1 : -1;
+      if (st.sort === 'pend' && a.pend !== b.pend) return b.pend - a.pend;
+      if (st.sort === 'exp') { var x = a.w.length ? a.w[0].d : 9999, y = b.w.length ? b.w[0].d : 9999; if (x !== y) return x - y; }
+      return String(a.r[k]).localeCompare(String(b.r[k]));
+    });
+    if (!rows.length) list.appendChild(el('div', 'sub', q ? 'Nothing matches "' + st.q.trim() + '".' : 'Nothing saved yet. Tap + Add new.'));
+    rows.forEach(function(x){
+      var r = x.r, name = r[k], id = norm(type, name);
+      var card = el('div', 'trip' + (x.off ? ' moff' : ''));
+      var l1 = el('div', 'l1'); l1.appendChild(el('b', '', name));
+      if (x.off) l1.appendChild(el('span', 'pill grey', 'Not in use'));
+      else if (type === 'party' && x.pend > 0) l1.appendChild(el('span', 'pill due', '₹' + inr(x.pend)));
+      else if (type === 'party' && x.tr.length) l1.appendChild(el('span', 'pill ok', 'Cleared'));
+      card.appendChild(l1);
+      var a = [], b = '', thisMonth = x.tr.filter(function(t){ return String(t.date) >= month; }).length;
+      if (type === 'party') { a = [r['Phone'], r['City']]; b = nTrips(x.tr.length) + (r['Credit Days'] ? ' · credit ' + r['Credit Days'] + ' days' : ''); }
+      if (type === 'vehicle') { a = [r['Vehicle Type'], r['Capacity (Quintal)'] ? r['Capacity (Quintal)'] + ' qtl' : '', r['Ownership'] === 'Own' ? 'Own' : r['Ownership'] ? 'Attached' : '']; b = nTrips(thisMonth) + ' this month'; }
+      if (type === 'driver') { a = [r['Phone']]; b = nTrips(thisMonth) + ' this month'; }
+      if (type === 'transporter') { a = [r['Contact Person'], r['Phone']]; b = nTrips(x.tr.length); }
+      if (type === 'staff') { a = [r['Phone']]; b = r['PIN'] ? 'PIN set' : 'No PIN'; }
+      a = a.filter(Boolean);
+      if (a.length) card.appendChild(el('div', 'lsub', a.join(' · ')));
+      card.appendChild(el('div', 'lsub', b));
+      x.w.forEach(function(w){ card.appendChild(el('div', 'warn', '⚠ ' + w.t)); });
+      if (st.open === id) card.appendChild(mDetails(type, x));
+      card.onclick = function(ev){ if (ev.target.closest('.abtn')) return; st.open = st.open === id ? '' : id; draw(); };
+      list.appendChild(card);
+    });
+  }
+  draw();
+}
+function mDetails(type, x){
+  var def = D.defs[type], r = x.r, name = r[def.key];
+  var d = el('div', 'det'), g = el('div', 'dgrid');
+  def.fields.forEach(function(f){
+    if (f.h === def.key || !r[f.h]) return;
+    g.appendChild(el('div', '', f.h));
+    g.appendChild(el('div', '', f.pin ? '••••' : f.type === 'date' ? fmtDate(r[f.h]) : r[f.h]));
+  });
+  if (!g.children.length) g.appendChild(el('div', '', 'No other details saved.'));
+  d.appendChild(g);
+  var a = el('div', 'abtn');
+  var ed = el('button', '', 'Edit'); ed.type = 'button'; ed.onclick = function(){ MF[type].edit(name); }; a.appendChild(ed);
+  if (type !== 'staff') {
+    var ph = waNum(r['Phone'] || r['Owner Phone']);
+    if (ph) { var c = el('a', '', 'Call'); c.href = 'tel:+' + ph; a.appendChild(c); }
+    var due = type === 'party' ? x.tr.filter(function(t){ return t.status === 'Due'; }).sort(function(p, q){ return p.date < q.date ? -1 : p.date > q.date ? 1 : 0; }) : [];
+    if (due.length) {
+      var oa = 0; (D.onacc || []).forEach(function(p){ if (norm('party', p.party) === norm('party', name)) oa += (p.amount || 0) + (p.expense || 0); });
+      var rw = el('a', 'wa2', 'WhatsApp reminder'); rw.target = '_blank'; rw.rel = 'noopener';
+      rw.href = 'https://wa.me/' + ph + '?text=' + encodeURIComponent(remindText(name, due, '', '', oa)); a.appendChild(rw);
+    } else if (ph) {
+      var w = el('a', 'wa2', 'WhatsApp'); w.target = '_blank'; w.rel = 'noopener'; w.href = 'https://wa.me/' + ph; a.appendChild(w);
+    }
+    var se = el('button', '', 'See trips'); se.type = 'button'; se.onclick = function(){ seeTrips(type, name); }; a.appendChild(se);
+  }
+  d.appendChild(a);
+  return d;
+}
+// Opens Trip list with every trip (any status, any date) of this party / vehicle / driver / transporter.
+function seeTrips(type, name){
+  lBy = type; listFilter = 'All'; $('l_from').value = ''; $('l_to').value = ''; $('l_q').value = '';
+  lPickInit = type === 'vehicle' ? norm('vehicle', name) : norm('party', name);
+  go('trips'); window.scrollTo(0, 0);
+}
 
 /* ---------- summary (totals with filters) ---------- */
 var SBY = [['party','Party','parties'],['driver','Driver','drivers'],['vehicle','Vehicle','vehicles'],['transporter','Transporter','transporters']];
@@ -2974,8 +3167,8 @@ $('whoSel').addEventListener('change', pinBox);
 ['t_party','t_vehicle','t_driver','t_driver2','t_driver3','t_transporter','p_party','whoSel'].forEach(function(i){ makeCombo(i, false); });
 ['s_which','l_which'].forEach(function(i){ makeCombo(i, true); });
 showWho();
-['party','vehicle','driver','transporter'].forEach(buildMaster);
-['party','vehicle','driver','transporter'].forEach(refreshType);
+['party','vehicle','driver','transporter'].concat(D.staffDef ? ['staff'] : []).forEach(buildMaster);
+['party','vehicle','driver','transporter'].concat(D.staffDef ? ['staff'] : []).forEach(refreshType);
 fillList('locs', D.locations); fillList('comms', D.commodities);
 tripReset(); payReset();
 ['t_from','t_to','t_via','t_commodity'].forEach(function(i){ $(i).addEventListener('change', function(){ $(i).value = pc($(i).value); }); });
@@ -2998,7 +3191,7 @@ document.querySelectorAll('input,select,textarea').forEach(function(e){ e.addEve
     lPickInit = q.lwhich || '';
   }
 })();
-go(D.start || 'trip', true);
+go(D.start === 'staff' && !D.staffDef ? 'trip' : (D.start || 'trip'), true);
 restoreDraft('trip'); restoreDraft('pay');
 </script></body></html>`;
 
