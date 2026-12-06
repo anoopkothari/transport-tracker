@@ -10,8 +10,8 @@
  *   keep showing the old version).
  *
  * VERSION HISTORY
- *   v3.17 06-Dec-2026  Payment: trips picked by date, vehicle and route
- *                      (not trip number); New trip: Deduction by party
+ *   v3.17 06-Dec-2026  Payment: trips picked by date, vehicle and route,
+ *                      with weight × rate and freight (not trip number); New trip: Deduction by party
  *                      after Advance (counted like a party deduction on
  *                      Payment); Summary: "Then by" second filter and
  *                      trip status (opens on Pending)
@@ -2651,6 +2651,12 @@ function payTripOpts(keep){
 }
 // Trips are picked by date, vehicle and route (the trip number means nothing to the person entering the payment).
 var ptMore = false;
+// Weight × rate of a trip, or "Fixed amount" (blank when neither is entered).
+function tripRate(t){
+  if (t.ftype === 'Fixed amount') return 'Fixed amount';
+  var w = t.weight !== '' && t.weight != null, r = t.rate !== '' && t.rate != null;
+  return w && r ? qty(t.weight) + ' qtl × ₹' + qty(t.rate) : w ? qty(t.weight) + ' qtl · rate not entered' : r ? 'rate ₹' + qty(t.rate) + '/qtl' : '';
+}
 function tripLbl(t){ return fmtShort(t.date) + ' · ' + (t.vehicle || '–') + ' · ' + (t.from || '') + ' → ' + (t.to || ''); }
 function payTripPick(){
   var s = $('p_trip'), box = $('p_tripPick'), v = s.value, party = $('p_party').value;
@@ -2671,7 +2677,9 @@ function payTripPick(){
     var pill = t.status === 'Freight not entered' ? el('span', 'pill inc', 'Freight not entered') : t.status === 'Cleared' ? el('span', 'pill ok', 'Cleared') : el('span', 'pill due', '₹' + inr(t.remaining) + ' due');
     o.appendChild(pill);
     o.appendChild(el('b', '', fmtShort(t.date) + ' · ' + (t.vehicle || '–')));
-    o.appendChild(el('small', '', (t.from || '') + ' → ' + (t.to || '') + (t.driver ? ' · ' + t.driver : '') + (t.freight !== '' ? ' · freight ₹' + inr(t.freight) : '')));
+    o.appendChild(el('small', '', (t.from || '') + ' → ' + (t.to || '') + (t.driver ? ' · ' + t.driver : '')));
+    var rt = tripRate(t);
+    if (rt || t.freight !== '') o.appendChild(el('small', '', rt + (rt && t.freight !== '' ? ' = ' : '') + (t.freight !== '' ? 'freight ₹' + inr(t.freight) : '')));
     o.onclick = function(){ s.value = t.id; s.classList.remove('bad'); payCalc(); };
     L.appendChild(o);
   }
@@ -2698,7 +2706,7 @@ function payCalc(){
         return (p.fromTrip ? 'With the trip' : fmtShort(p.date)) + (p.amount ? ' · ₹' + inr(p.amount) + ' ' + (p.mode.indexOf('Bank') === 0 ? 'Bank' : p.mode) : '') +
           (p.expense ? ' · party ded. ₹' + inr(p.expense) : '') + (p.ref ? ' · ' + p.ref : '');
       }).join('\\n') : (editPay ? 'No other payments for this trip.' : 'No earlier payments for this trip.');
-      txt = t.from + ' → ' + t.to + ' · ' + fmtDate(t.date) + ' · ' + t.vehicle + '\\n' +
+      txt = t.from + ' → ' + t.to + ' · ' + fmtDate(t.date) + ' · ' + t.vehicle + (tripRate(t) ? '\\n' + tripRate(t) : '') + '\\n' +
         (t.freight === '' ? 'Freight not entered yet for this trip.' :
           'Freight ₹' + inr(t.freight) + ' − advance ₹' + inr(t.advance || 0) + ' − paid ₹' + inr(paid) + ' − party ded. ₹' + inr(ex) + ' = remaining ₹' + inr(base));
     }
