@@ -1,7 +1,7 @@
 /****************************************************************
  * TRANSPORT FREIGHT TRACKER — Mobile forms + Google Sheets
  *
- * VERSION: v3.16 (04-Dec-2026)
+ * VERSION: v3.17 (06-Dec-2026)
  * To check which version is running:
  *   - Sheet:  🚚 Transport menu → "Code version …" (last item)
  *   - Phone forms: shown at the top, next to the business name
@@ -10,6 +10,11 @@
  *   keep showing the old version).
  *
  * VERSION HISTORY
+ *   v3.17 06-Dec-2026  Payment: trips picked by date, vehicle and route
+ *                      (not trip number); New trip: Deduction by party
+ *                      after Advance (counted like a party deduction on
+ *                      Payment); Summary: "Then by" second filter and
+ *                      trip status (opens on Pending)
  *   v3.16 04-Dec-2026  Future date warning: a trip or payment dated after
  *                      today shows a warning and asks before saving;
  *                      "Who are you?" lists only the Staff tab names
@@ -148,7 +153,7 @@ const CONFIG = {
   DOC_EXPIRY_ALERT_DAYS: 30   // insurance / permit / licence alerts
 };
 
-const CODE_VERSION = 'v3.16';   // change this line together with VERSION at the top
+const CODE_VERSION = 'v3.17';   // change this line together with VERSION at the top
 
 const CUR = '₹#,##0;-₹#,##0';
 const DATE_F = 'dd-mmm-yyyy';
@@ -662,7 +667,8 @@ function rebuildCustomReport() { setupCustomReport_(); buildReports(); }
  * ===================================================================== */
 const TRIP_HEADERS = ['Timestamp', 'Trip Date', 'Vehicle Number', 'Driver Name', 'Source (From)', 'Via Location',
   'Destination (To)', 'Transporter Name', 'Party Name', 'Party Phone', 'Commodity', 'Weight (Quintal)',
-  'Rate (₹/Quintal)', 'Freight Type', 'Freight Amount', 'Advance Received', 'Notes / Remarks', 'Trip ID', 'Updated On', 'Entered By', 'Updated By'];
+  'Rate (₹/Quintal)', 'Freight Type', 'Freight Amount', 'Advance Received', 'Notes / Remarks', 'Trip ID', 'Updated On', 'Entered By', 'Updated By',
+  'Deduction by Party'];
 const PAY_HEADERS = ['Timestamp', 'Payment Date', 'Party Name', 'Amount Received', 'Payment Mode',
   'Reference / Trip Details', 'Notes', 'Payment ID', 'Trip ID', 'Deduction by Party', 'Updated On', 'Entered By', 'Updated By'];
 const LOC_HEADERS = ['Location', 'Added On'];
@@ -1517,6 +1523,11 @@ function saveTrip(d) {
       'Advance Received': str_(d.advance) === '' ? '' : num_(d.advance),
       'Notes / Remarks': str_(d.notes)
     };
+    // Deduction by party entered with the trip (shortage, unloading…). Left as it is when the caller does not send it.
+    if (d.ded !== undefined) {
+      if (str_(d.ded) !== '' && num_(d.ded) < 0) throw new Error('Deduction by party cannot be negative.');
+      vals['Deduction by Party'] = str_(d.ded) === '' ? '' : num_(d.ded);
+    }
     const bal = head.indexOf('Balance');
     let r, row;
     if (id) {
@@ -1547,6 +1558,7 @@ function saveTrip(d) {
     writeRow_(sh, r, row, bal);
     sh.getRange(r, head.indexOf('Trip Date') + 1).setNumberFormat(DATE_F);
     sh.getRange(r, head.indexOf('Freight Amount') + 1).setNumberFormat(CUR);
+    sh.getRange(r, head.indexOf('Deduction by Party') + 1).setNumberFormat(CUR);
     addLocations_([d.from, d.via, d.to]);
     addToList_(S.COMMODITIES, COM_HEADERS, 'Commodity', [d.commodity]);
   } finally {
@@ -1623,6 +1635,7 @@ function tripData_() {
       ftype: str_(r['Freight Type']) || 'Per quintal',
       freightRaw: str_(fr) === '' ? '' : num_(fr),
       advanceRaw: str_(r['Advance Received']) === '' ? '' : num_(r['Advance Received']),
+      tdedRaw: str_(r['Deduction by Party']) === '' ? '' : num_(r['Deduction by Party']),
       notes: str_(r['Notes / Remarks']),
       enteredBy: str_(r['Entered By']), updatedBy: str_(r['Updated By']),
       created: toDate_(r['Timestamp']), changed: toDate_(r['Updated On']),
@@ -1652,6 +1665,15 @@ function tripData_() {
     p.linked = !!t;
     if (t) { t.paid += p.amount; t.expense += p.expense; t.pays.push(p); }
   });
+  // A deduction entered with the trip counts like a payment of ₹0 with that deduction, dated on the trip date,
+  // so pending, statements, Party / Monthly summaries and Profit all include it.
+  trips.forEach(t => {
+    const x = num_(t.tdedRaw);
+    if (!(x > 0)) return;
+    const p = { id: '', tripId: t.id, date: t.date, party: t.party, amount: 0, expense: x, mode: '', ref: '', notes: 'Entered with the trip',
+      linked: true, fromTrip: true };
+    t.expense += x; t.pays.push(p); pays.push(p);
+  });
   trips.forEach(t => {
     t.remaining = t.balance - t.paid - t.expense;
     t.status = t.freightRaw === '' || t.freight <= 0 ? 'Freight not entered' : t.remaining <= 0 ? 'Cleared' : 'Due';
@@ -1679,10 +1701,10 @@ function appTrips_() {
       enteredBy: t.enteredBy, updatedBy: t.updatedBy,
       created: t.created ? Utilities.formatDate(t.created, CONFIG.TIMEZONE, 'd MMM HH:mm') : '',
       changed: t.changed ? Utilities.formatDate(t.changed, CONFIG.TIMEZONE, 'd MMM HH:mm') : '',
-      weight: t.weightRaw, rate: t.rateRaw, ftype: t.ftype, freight: t.freightRaw, advance: t.advanceRaw, notes: t.notes,
+      weight: t.weightRaw, rate: t.rateRaw, ftype: t.ftype, freight: t.freightRaw, advance: t.advanceRaw, ded: t.tdedRaw, notes: t.notes,
       paid: t.paid, expense: t.expense, remaining: t.remaining, status: t.status,
       pays: t.pays.map(p => ({ id: p.id, date: p.date ? ymd_(p.date) : '', amount: p.amount, expense: p.expense,
-        mode: p.mode, ref: p.ref, notes: p.notes, tripId: p.tripId, party: p.party }))
+        mode: p.mode, ref: p.ref, notes: p.notes, tripId: p.tripId, party: p.party, fromTrip: !!p.fromTrip }))
     }));
   const onacc = data.pays.filter(p => !p.linked && p.party).map(p => ({
     id: p.id, date: p.date ? ymd_(p.date) : '', party: p.party, amount: p.amount, expense: p.expense,
@@ -2003,6 +2025,10 @@ textarea{height:64px}
 .mnav{display:flex;gap:4px}.mnav button{height:28px;padding:0 10px;border:1px solid #c8ccd2;border-radius:14px;background:#fff;font-size:12px;color:#1f4e78}
 .xp{font-size:13px;color:#444}
 .cg{display:flex;flex-direction:column;gap:10px}
+.tpick{border:1px solid #c8ccd2;border-radius:8px;overflow:hidden}.tpick.bad{border-color:#c62828;background:#fff5f5}
+.tpick .o{padding:8px 10px;font-size:14px;border-bottom:1px solid #eee;cursor:pointer}.tpick .o:last-child{border-bottom:0}
+.tpick small{display:block;color:#666;font-size:12px}.tpick .pill{float:right;margin-left:6px}.tpick .o.lnk2{color:#1f4e78;font-size:13px}
+.tpsel{display:flex;justify-content:space-between;align-items:center;gap:8px;height:auto;min-height:42px}.tpsel .more{font-weight:400}
 .pnav{display:flex;align-items:center;justify-content:space-between;gap:8px}.pnav button{width:44px;height:38px;border:1px solid #c8ccd2;border-radius:8px;background:#fff;font-size:18px;color:#1f4e78}.pnav button:disabled{opacity:.35}.pnav b{font-size:16px}
 .psum .sumrow{font-size:14px;padding:4px 0}.psum .sumrow.tot{font-size:16px;color:#111}
 .chk{background:#fff3cd;border-radius:10px;padding:10px;font-size:13px;color:#5c4400}.chk b{font-size:14px}
@@ -2044,6 +2070,8 @@ textarea{height:64px}
 <div id="t_fixBox" style="display:none"><label>Fixed freight ₹</label><input id="t_fixed" type="number" inputmode="decimal" min="0" step="any"></div>
 <div><label>Advance ₹</label><input id="t_advance" type="number" inputmode="decimal" min="0" step="any"></div>
 <div><label>Freight ₹ (auto)</label><div class="out" id="t_freight">–</div></div>
+<div class="full"><label>Deduction by party ₹</label><input id="t_ded" type="number" inputmode="decimal" min="0" step="any" placeholder="Shortage, unloading…">
+<div class="fhint">Shortage, damage, unloading or other amount the party cuts from the freight. Can also be added later on the Payment page.</div></div>
 </div>
 <div class="bal"><span id="t_balLbl">Balance</span><b id="t_balance">–</b></div>
 <div class="info" id="t_payinfo" style="display:none"></div>
@@ -2061,7 +2089,7 @@ textarea{height:64px}
 <div class="g">
 <div><label class="req">Date</label><input type="date" id="p_date"><div class="fut" id="p_dateWarn" style="display:none"></div></div>
 <div><label class="req">Party</label><select id="p_party"></select></div>
-<div class="full"><label class="req">Trip</label><select id="p_trip"></select></div>
+<div class="full"><label class="req">Trip</label><select id="p_trip" style="display:none"></select><div id="p_tripPick"></div></div>
 </div>
 <div class="info" id="p_info" style="display:none"></div>
 <div class="prev" id="p_prev" style="display:none"></div>
@@ -2099,6 +2127,9 @@ textarea{height:64px}
 <div class="sub" id="s_printOut"></div>
 <div><label>Summary by</label><div class="seg" id="s_by"></div></div>
 <div><label id="s_whichLbl">Party</label><select id="s_which"></select></div>
+<div><label>Then by</label><div class="seg" id="s_by2"></div></div>
+<div id="s_which2Box" style="display:none"><label id="s_which2Lbl"></label><select id="s_which2"></select></div>
+<div><label>Trips</label><div class="chips" id="s_st"></div></div>
 <div class="chips" id="s_d"></div>
 <div class="g"><div><label>From date</label><input type="date" id="s_from"></div><div><label>To date</label><input type="date" id="s_to"></div></div>
 <div class="kpis" id="s_kpi"></div>
@@ -2318,7 +2349,7 @@ function go(t, noReload){
 function curTab(){ var t = D.start || 'trip'; TABS.concat(TABS2).forEach(function(x){ if ($('v_' + x[0]).style.display === 'block') t = x[0]; }); return t; }
 function stateParams(){
   var t = curTab(), p = { f: t };
-  if (t === 'summary') { p.by = sBy; p.which = $('s_which').value; p.from = $('s_from').value; p.to = $('s_to').value; p.min = $('s_min').value; }
+  if (t === 'summary') { p.by = sBy; p.which = $('s_which').value; p.by2 = sBy2; p.which2 = $('s_which2').value; p.st = sSt; p.from = $('s_from').value; p.to = $('s_to').value; p.min = $('s_min').value; }
   if (t === 'trips') { p.lf = listFilter; p.lby = lBy; p.lwhich = $('l_which').value; p.lfrom = $('l_from').value; p.lto = $('l_to').value; p.q = $('l_q').value; }
   return p;
 }
@@ -2502,7 +2533,7 @@ function tripCalc(){
   var f = tripFreight();
   $('t_freight').textContent = f === null ? '–' : inr(f);
   $('t_balLbl').textContent = editTrip ? 'Remaining (after payments and party deductions)' : 'Balance';
-  $('t_balance').textContent = f === null ? '–' : '₹' + inr(f - num('t_advance') - (editTrip ? editTrip.paid + editTrip.expense : 0));
+  $('t_balance').textContent = f === null ? '–' : '₹' + inr(f - num('t_advance') - num('t_ded') - (editTrip ? editTrip.paid + editTrip.expense - (+editTrip.ded || 0) : 0));
 }
 function setTripMode(m){
   tripMode = m; var fx = m === 'Fixed amount';
@@ -2524,7 +2555,7 @@ $('t_addDrv').onclick = function(){ showDrivers(driverCount() + 1); var q = $(dr
 $('t_d2x').onclick = function(){ $('t_driver2').value = $('t_driver3').value; showDrivers(driverCount() - 1); };
 $('t_d3x').onclick = function(){ $('t_driver3').value = ''; showDrivers(2); };
 function tripReset(){
-  ['t_from','t_to','t_weight','t_rate','t_fixed','t_advance','t_via','t_commodity','t_phone','t_notes','t_vehicle','t_driver','t_driver2','t_driver3','t_party'].forEach(function(i){ $(i).value = ''; });
+  ['t_from','t_to','t_weight','t_rate','t_fixed','t_advance','t_ded','t_via','t_commodity','t_phone','t_notes','t_vehicle','t_driver','t_driver2','t_driver3','t_party'].forEach(function(i){ $(i).value = ''; });
   showDrivers(1);
   $('t_transporter').value = 'Self / Own vehicle'; $('t_date').value = D.today;
   editTrip = null;
@@ -2550,6 +2581,7 @@ function startEditTrip(t){
   $('t_weight').value = t.weight; $('t_rate').value = t.rate;
   $('t_fixed').value = t.ftype === 'Fixed amount' ? t.freight : '';
   $('t_advance').value = t.advance;
+  $('t_ded').value = t.ded === undefined || t.ded === null ? '' : t.ded;
   tripMore(!!(t.via || t.phone || t.notes));
   $('t_payinfo').textContent = 'So far for this trip: paid ₹' + inr(t.paid) + ', deduction by party ₹' + inr(t.expense) + '. Payments are changed from Trip list.';
   $('t_payinfo').style.display = 'block';
@@ -2559,7 +2591,7 @@ function startEditTrip(t){
 $('t_tq').onclick = function(){ setTripMode('Per quintal'); };
 $('t_tf').onclick = function(){ setTripMode('Fixed amount'); };
 $('t_moreBtn').onclick = function(){ tripMore($('t_more').style.display === 'none'); };
-['t_weight','t_rate','t_fixed','t_advance'].forEach(function(i){ $(i).addEventListener('input', tripCalc); });
+['t_weight','t_rate','t_fixed','t_advance','t_ded'].forEach(function(i){ $(i).addEventListener('input', tripCalc); });
 $('t_cancel').onclick = function(){ tripReset(); go('trips', true); };
 $('t_save').onclick = function(){
   if (needWho()) return;
@@ -2571,7 +2603,7 @@ $('t_save').onclick = function(){
     show('The same driver is chosen twice. Pick a different second driver or remove it.', 'err'); return;
   }
   var d = { type: tripMode, id: editTrip ? editTrip.id : '', by: WHO, pin: WHO_PIN };
-  ['date','vehicle','driver','driver2','driver3','party','from','to','weight','rate','fixed','advance','via','commodity','transporter','phone','notes'].forEach(function(k){ d[k] = $('t_' + k).value; });
+  ['date','vehicle','driver','driver2','driver3','party','from','to','weight','rate','fixed','advance','ded','via','commodity','transporter','phone','notes'].forEach(function(k){ d[k] = $('t_' + k).value; });
   if (d.driver2 === NEW) d.driver2 = ''; if (d.driver3 === NEW) d.driver3 = '';
   if (d.transporter === NEW) d.transporter = '';
   var b = $('t_save'), label = editTrip ? 'Update trip' : 'Save trip', f = tripFreight(), wasEdit = !!editTrip;
@@ -2611,14 +2643,48 @@ function payTripOpts(keep){
   opt(s, '', 'Choose trip');
   var list = partyTrips(party);
   list.filter(function(t){ return t.status !== 'Cleared'; }).concat(list.filter(function(t){ return t.status === 'Cleared'; })).forEach(function(t){
-    opt(s, t.id, t.id + ' · ' + fmtShort(t.date));
+    opt(s, t.id, tripLbl(t));
   });
   opt(s, ACCT, 'On account (not for one trip)');
   if (cur) { s.value = cur; if (s.value !== cur) { opt(s, cur, cur); s.value = cur; } }
   payCalc();
 }
+// Trips are picked by date, vehicle and route (the trip number means nothing to the person entering the payment).
+var ptMore = false;
+function tripLbl(t){ return fmtShort(t.date) + ' · ' + (t.vehicle || '–') + ' · ' + (t.from || '') + ' → ' + (t.to || ''); }
+function payTripPick(){
+  var s = $('p_trip'), box = $('p_tripPick'), v = s.value, party = $('p_party').value;
+  box.innerHTML = '';
+  if (!party || party === NEW) { box.appendChild(el('div', 'out', 'Choose the party first')); box.firstChild.style.color = '#888'; box.firstChild.style.fontWeight = '400'; return; }
+  if (v) {
+    var t = v === ACCT ? null : findTrip(v), w = el('div', 'out tpsel');
+    w.appendChild(el('span', '', v === ACCT ? 'On account (not for one trip)' : t ? tripLbl(t) : v));
+    var c = el('button', 'more', 'Change'); c.type = 'button';
+    c.onclick = function(){ s.value = ''; ptMore = false; payCalc(); };
+    w.appendChild(c); box.appendChild(w); return;
+  }
+  var L = el('div', 'tpick' + (s.classList.contains('bad') ? ' bad' : ''));
+  var all = partyTrips(party).slice().sort(function(a, b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
+  var open = all.filter(function(t){ return t.status !== 'Cleared'; }), done = all.filter(function(t){ return t.status === 'Cleared'; });
+  function item(t){
+    var o = el('div', 'o');
+    var pill = t.status === 'Freight not entered' ? el('span', 'pill inc', 'Freight not entered') : t.status === 'Cleared' ? el('span', 'pill ok', 'Cleared') : el('span', 'pill due', '₹' + inr(t.remaining) + ' due');
+    o.appendChild(pill);
+    o.appendChild(el('b', '', fmtShort(t.date) + ' · ' + (t.vehicle || '–')));
+    o.appendChild(el('small', '', (t.from || '') + ' → ' + (t.to || '') + (t.driver ? ' · ' + t.driver : '') + (t.freight !== '' ? ' · freight ₹' + inr(t.freight) : '')));
+    o.onclick = function(){ s.value = t.id; s.classList.remove('bad'); payCalc(); };
+    L.appendChild(o);
+  }
+  if (!all.length) L.appendChild(el('div', 'o', 'No trips for this party yet.'));
+  open.forEach(item);
+  (ptMore ? done : done.slice(0, 3)).forEach(item);
+  if (done.length > 3 && !ptMore) { var m = el('div', 'o lnk2', 'Show ' + (done.length - 3) + ' older cleared trip' + (done.length - 3 === 1 ? '' : 's')); m.onclick = function(){ ptMore = true; payTripPick(); }; L.appendChild(m); }
+  var oa = el('div', 'o'); oa.appendChild(el('b', '', 'On account (not for one trip)')); oa.onclick = function(){ s.value = ACCT; s.classList.remove('bad'); payCalc(); }; L.appendChild(oa);
+  box.appendChild(L);
+}
 function payCalc(){
   futWarn('p_date');
+  payTripPick();
   var box = $('p_info'), tid = $('p_trip').value, party = $('p_party').value, base = null, txt = '', prev = '';
   var mine = function(f){ return editPay ? editPay[f] : 0; };
   if (tid && tid !== ACCT) {
@@ -2629,7 +2695,7 @@ function payCalc(){
       base = (t.freight === '' ? 0 : t.freight) - (t.advance === '' ? 0 : t.advance) - paid - ex;
       var others = t.pays.filter(function(p){ return !(editPay && p.id === editPay.id); });
       prev = others.length ? (editPay ? 'Other payments for this trip:\\n' : 'Earlier payments for this trip:\\n') + others.map(function(p){
-        return fmtShort(p.date) + (p.amount ? ' · ₹' + inr(p.amount) + ' ' + (p.mode.indexOf('Bank') === 0 ? 'Bank' : p.mode) : '') +
+        return (p.fromTrip ? 'With the trip' : fmtShort(p.date)) + (p.amount ? ' · ₹' + inr(p.amount) + ' ' + (p.mode.indexOf('Bank') === 0 ? 'Bank' : p.mode) : '') +
           (p.expense ? ' · party ded. ₹' + inr(p.expense) : '') + (p.ref ? ' · ' + p.ref : '');
       }).join('\\n') : (editPay ? 'No other payments for this trip.' : 'No earlier payments for this trip.');
       txt = t.from + ' → ' + t.to + ' · ' + fmtDate(t.date) + ' · ' + t.vehicle + '\\n' +
@@ -2682,7 +2748,7 @@ $('p_cancel').onclick = function(){ payReset(); go('trips', true); };
 $('p_save').onclick = function(){
   if (needWho()) return;
   clearBad($('v_payment'));
-  if (markMissing(['p_date','p_party','p_trip']) || $('p_party').value === NEW) { show('Fill the boxes marked in red.', 'err'); return; }
+  if (markMissing(['p_date','p_party','p_trip']) || $('p_party').value === NEW) { payTripPick(); show('Fill the boxes marked in red.', 'err'); return; }
   if (num('p_amount') <= 0 && num('p_expense') <= 0) { $('p_amount').classList.add('bad'); $('p_expense').classList.add('bad'); show('Enter the amount received or a deduction by party.', 'err'); return; }
   if (num('p_amount') > 0 && !payMode) { show('Choose the payment mode.', 'err'); return; }
   var tid = $('p_trip').value;
@@ -2866,6 +2932,7 @@ function card(t){
   det.appendChild(el('div', 'h3', t.pays.length ? 'Payments for this trip' : 'No payments yet for this trip'));
   t.pays.forEach(function(p){
     var r = el('div', 'prow');
+    if (p.fromTrip) { r.appendChild(el('span', '', 'With the trip · party ded. ₹' + inr(p.expense) + ' (change it with Edit trip)')); det.appendChild(r); return; }
     r.appendChild(el('span', '', fmtShort(p.date) + (p.amount ? ' · ₹' + inr(p.amount) + ' ' + (p.mode.indexOf('Bank') === 0 ? 'Bank' : p.mode) : '') + (p.expense ? ' · party ded. ₹' + inr(p.expense) : '') + (p.ref ? ' · ' + p.ref : '')));
     var e = el('button', 'mini', 'Edit'); e.type = 'button';
     e.onclick = function(ev){ ev.stopPropagation(); startEditPayment(p); };
@@ -3353,7 +3420,24 @@ function renderProfit(){
 /* ---------- summary (totals with filters) ---------- */
 var SBY = [['party','Party','parties'],['driver','Driver','drivers'],['vehicle','Vehicle','vehicles'],['transporter','Transporter','transporters']];
 var SDATES = ['Last 7 days', 'Last 30 days', 'This month', 'Last month', 'Any date'];
-var sBy = 'party';
+var sBy = 'party', sBy2 = '', sSt = 'Not cleared', sPick2Init = '';
+var SST = [['Not cleared', 'Pending (not cleared)'], ['Due', 'Due'], ['Freight not entered', 'Freight not entered'], ['Cleared', 'Cleared'], ['All', 'All']];
+function sStOk(t){ return sSt === 'All' || (sSt === 'Not cleared' ? t.status !== 'Cleared' : t.status === sSt); }
+function nameBy(by, t){ return by === 'transporter' ? (t.transporter || 'Self / Own vehicle') : t[by]; }
+function keyBy(by, v){ return by === 'vehicle' ? norm('vehicle', v) : norm('party', v); }
+// Groups trips by party / driver / vehicle / transporter (a trip with 2–3 drivers goes under each driver).
+function groupBy(by, list){
+  var g = {}, order = [];
+  list.forEach(function(t){
+    (by === 'driver' ? drvList(t.driver) : [nameBy(by, t)]).forEach(function(n){
+      var k = keyBy(by, n);
+      if (!k) return;
+      if (!g[k]) { g[k] = { name: n, trips: [] }; order.push(k); }
+      g[k].trips.push(t);
+    });
+  });
+  return { g: g, order: order };
+}
 function ymdStr(d){ var m = d.getMonth() + 1, x = d.getDate(); return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (x < 10 ? '0' : '') + x; }
 function daysBack(n){ var p = D.today.split('-'); return ymdStr(new Date(+p[0], +p[1] - 1, +p[2] - n)); }
 function sRange(f){
@@ -3370,9 +3454,15 @@ function sKey(v){ return sBy === 'vehicle' ? norm('vehicle', v) : norm('party', 
 });
 SBY.forEach(function(x){
   var b = document.createElement('button'); b.type = 'button'; b.dataset.k = x[0]; b.textContent = x[1];
-  b.onclick = function(){ sBy = x[0]; $('s_which').value = ''; renderSummary(); };
+  b.onclick = function(){ sBy = x[0]; $('s_which').value = ''; if (sBy2 === x[0]) sBy2 = ''; $('s_which2').value = ''; renderSummary(); };
   $('s_by').appendChild(b);
 });
+SST.forEach(function(x){
+  var b = document.createElement('button'); b.type = 'button'; b.dataset.st = x[0]; b.textContent = x[1];
+  b.onclick = function(){ sSt = x[0]; renderSummary(); };
+  $('s_st').appendChild(b);
+});
+$('s_which2').addEventListener('change', renderSummary);
 SDATES.forEach(function(f){
   var b = document.createElement('button'); b.type = 'button'; b.dataset.d = f; b.textContent = f;
   b.onclick = function(){ var r = sRange(f); $('s_from').value = r[0]; $('s_to').value = r[1]; renderSummary(); };
@@ -3396,7 +3486,8 @@ function renderSummary(){
   $('s_whichLbl').textContent = lbl;
   var df = $('s_from').value, dt = $('s_to').value;
   Array.prototype.forEach.call($('s_d').children, function(x){ var r = sRange(x.dataset.d); x.className = r[0] === df && r[1] === dt ? 'on' : ''; });
-  var inDates = D.trips.filter(function(t){ return (!df || String(t.date) >= df) && (!dt || String(t.date) <= dt); });
+  Array.prototype.forEach.call($('s_st').children, function(x){ x.className = x.dataset.st === sSt ? 'on' : ''; });
+  var inDates = D.trips.filter(function(t){ return (!df || String(t.date) >= df) && (!dt || String(t.date) <= dt) && sStOk(t); });
   // names for the dropdown (only those with trips in the chosen dates)
   var groups = {}, order = [];
   inDates.forEach(function(t){
@@ -3413,6 +3504,25 @@ function renderSummary(){
   order.slice().sort(function(a, b){ return groups[a].name.localeCompare(groups[b].name); }).forEach(function(k){ opt(sel, k, groups[k].name); });
   if (cur && groups[cur]) sel.value = cur; else sel.value = '';
   var pick = sel.value, rows = pick ? groups[pick].trips : inDates;
+  // second filter ("Then by"): only names that have trips for the first choice
+  var s2 = $('s_by2'); s2.innerHTML = '';
+  [['', 'None']].concat(SBY.filter(function(x){ return x[0] !== sBy; })).forEach(function(x){
+    var b = document.createElement('button'); b.type = 'button'; b.textContent = x[1]; b.className = sBy2 === x[0] ? 'on' : '';
+    b.onclick = function(){ sBy2 = x[0]; $('s_which2').value = ''; renderSummary(); };
+    s2.appendChild(b);
+  });
+  var sb2 = SBY.filter(function(x){ return x[0] === sBy2; })[0], G2 = sBy2 ? groupBy(sBy2, rows) : { g: {}, order: [] }, pick2 = '';
+  $('s_which2Box').style.display = sBy2 ? '' : 'none';
+  if (sBy2) {
+    $('s_which2Lbl').textContent = sb2[1];
+    var sel2 = $('s_which2'), cur2 = sPick2Init || sel2.value;
+    sPick2Init = '';
+    sel2.innerHTML = ''; opt(sel2, '', 'All ' + sb2[2]);
+    G2.order.slice().sort(function(a, b){ return G2.g[a].name.localeCompare(G2.g[b].name); }).forEach(function(k){ opt(sel2, k, G2.g[k].name); });
+    sel2.value = cur2 && G2.g[cur2] ? cur2 : '';
+    pick2 = sel2.value;
+    if (pick2) rows = G2.g[pick2].trips;
+  }
   function tot(list){
     var o = { n: list.length, w: 0, f: 0, a: 0, p: 0, e: 0, r: 0, nf: 0 };
     list.forEach(function(t){
@@ -3426,6 +3536,7 @@ function renderSummary(){
   var oaList = sBy === 'party' ? (D.onacc || []).filter(function(p){ return (!df || String(p.date) >= df) && (!dt || String(p.date) <= dt); }) : [];
   function oaFor(key){ var x = 0; oaList.forEach(function(p){ if (norm('party', p.party) === key) x += p.amount + p.expense; }); return x; }
   var oa = pick ? oaFor(pick) : order.reduce(function(x, kk){ return x + oaFor(kk); }, 0);
+  if (pick2 || sSt === 'Cleared' || sSt === 'Freight not entered') { oa = 0; oaList = []; }   // on-account money is for the whole party, not one vehicle / status
   var multi = sBy === 'driver' && !pick && inDates.some(function(t){ return drvList(t.driver).length > 1; });
   var o = tot(rows), k = $('s_kpi');
   k.innerHTML = '';
@@ -3433,28 +3544,33 @@ function renderSummary(){
    kpi('Paid', '₹' + inr(o.p)), kpi('Deduction by party', '₹' + inr(o.e)), kpi(oa ? 'Remaining on trips' : 'Remaining', '₹' + inr(o.r), !oa), kpi('Freight not entered', o.nf + ' trip' + (o.nf === 1 ? '' : 's'))
   ].concat(oa ? [kpi('Paid on account', '₹' + inr(oa)), kpi('Net remaining', '₹' + inr(o.r - oa), true)] : [])
    .forEach(function(x){ k.appendChild(x); });
-  $('s_note').textContent = (df || dt ? 'Trips dated ' + (df ? fmtDate(df) : 'start') + ' to ' + (dt ? fmtDate(dt) : 'today') + '. ' : 'All dates. ') +
+  var stTxt = sSt === 'Not cleared' ? 'Pending trips (due or freight not entered). ' : sSt === 'All' ? '' : sSt + ' trips only. ';
+  $('s_note').textContent = stTxt + (df || dt ? 'Trips dated ' + (df ? fmtDate(df) : 'start') + ' to ' + (dt ? fmtDate(dt) : 'today') + '. ' : 'All dates. ') +
     'Paid and deduction by party are entered against these trips.' +
     (oa ? ' "Paid on account" is money received without choosing a trip, dated in these dates; net remaining = remaining on trips − paid on account.' : '') +
     (multi ? ' A trip with 2 or 3 drivers is counted under each driver, so the driver rows add up to more than the total.' : '');
   var box = $('s_list'); box.innerHTML = '';
-  if (!pick) {
-    $('s_listTitle').textContent = order.length ? 'By ' + lbl.toLowerCase() + ' (tap one for its trips)' : 'No trips in these dates.';
-    order.map(function(kk){ var to = tot(groups[kk].trips), a = oaFor(kk); return { k: kk, g: groups[kk], o: to, oa: a, net: to.r - a }; })
-      .sort(function(a, b){ return b.net - a.net || b.o.f - a.o.f; })
-      .forEach(function(x){
+  var listBy = !pick ? sBy : (sBy2 && !pick2 ? sBy2 : ''), LG = listBy ? (listBy === sBy && !pick2 ? { g: groups, order: order } : groupBy(listBy, rows)) : null;
+  var lgLbl = listBy ? SBY.filter(function(x){ return x[0] === listBy; })[0][1] : lbl;
+  var listGroups = listBy ? LG.order.map(function(kk){ var to = tot(LG.g[kk].trips), a = listBy === 'party' ? oaFor(kk) : 0; return { k: kk, name: LG.g[kk].name, trips: LG.g[kk].trips, g: LG.g[kk], o: to, oa: a, net: to.r - a }; })
+    .sort(function(a, b){ return b.net - a.net || b.o.f - a.o.f; }) : [];
+  if (listBy) {
+    $('s_listTitle').textContent = listGroups.length ? 'By ' + lgLbl.toLowerCase() + ' (tap one for its trips)' : 'No trips for these choices.';
+    listGroups.forEach(function(x){
         var r = el('div', 'srow');
         var l = el('div'); l.appendChild(el('b', '', x.g.name)); l.appendChild(el('small', '', x.o.n + ' trip' + (x.o.n === 1 ? '' : 's') + ' · freight ₹' + inr(x.o.f)));
         var rt = el('div', 'r'); rt.appendChild(el('b', '', '₹' + inr(x.net))); rt.appendChild(el('small', '', x.oa ? 'after ₹' + inr(x.oa) + ' on account' : 'remaining'));
         r.appendChild(l); r.appendChild(rt);
-        r.onclick = function(){ $('s_which').value = x.k; renderSummary(); window.scrollTo(0, 0); };
+        r.onclick = function(){ if (listBy === sBy) $('s_which').value = x.k; else $('s_which2').value = x.k; renderSummary(); window.scrollTo(0, 0); };
         box.appendChild(r);
       });
   } else {
-    $('s_listTitle').textContent = 'Trips of ' + groups[pick].name + ' (tap to open in Trip list)';
+    $('s_listTitle').textContent = rows.length ? 'Trips of ' + groups[pick].name + (pick2 ? ' · ' + G2.g[pick2].name : '') + ' (tap to open in Trip list)' : 'No trips for these choices.';
     rows.forEach(function(t){
       var r = el('div', 'srow');
-      var l = el('div'); l.appendChild(el('b', '', t.id + ' · ' + fmtShort(t.date))); l.appendChild(el('small', '', t.from + ' → ' + t.to + ' · ' + (sBy === 'party' ? t.vehicle : t.party)));
+      var used = [sBy, sBy2], main = used.indexOf('vehicle') < 0 ? t.vehicle : used.indexOf('party') < 0 ? t.party : t.driver;
+      var extra = [used.indexOf('party') < 0 && main !== t.party ? t.party : '', used.indexOf('driver') < 0 && main !== t.driver ? t.driver : ''].filter(Boolean).join(' · ');
+      var l = el('div'); l.appendChild(el('b', '', fmtShort(t.date) + ' · ' + main)); l.appendChild(el('small', '', t.from + ' → ' + t.to + (extra ? ' · ' + extra : '')));
       var rt = el('div', 'r'); rt.appendChild(el('b', '', t.freight === '' ? '–' : '₹' + inr(t.remaining))); rt.appendChild(el('small', '', t.status === 'Freight not entered' ? 'freight not entered' : t.status === 'Cleared' ? 'cleared' : 'remaining'));
       r.appendChild(l); r.appendChild(rt);
       r.onclick = function(){
@@ -3464,10 +3580,10 @@ function renderSummary(){
       box.appendChild(r);
     });
   }
-  sView = { by: sBy, lbl: lbl, plural: sb[2], df: df, dt: dt, pick: pick, name: pick ? groups[pick].name : '', rows: rows, o: o, oa: oa, multi: multi,
-    groups: order.map(function(kk){ var to = tot(groups[kk].trips), a = oaFor(kk); return { name: groups[kk].name, trips: groups[kk].trips, o: to, oa: a, net: to.r - a }; })
-      .sort(function(a, b){ return b.net - a.net || b.o.f - a.o.f; }) };
-  sActions(pick ? groups[pick].name : '', rows, df, dt, oa);
+  var nm = [pick ? groups[pick].name : '', pick2 ? G2.g[pick2].name : ''].filter(Boolean).join(' · ');
+  sView = { by: listBy || sBy, lbl: lgLbl, plural: sb[2], df: df, dt: dt, pick: !listBy, name: nm, rows: rows, o: o, oa: oa, multi: multi, st: stTxt,
+    first: pick ? lbl + ' ' + groups[pick].name : '', infoName: pick ? groups[pick].name : '', groups: listGroups };
+  sActions(pick && !pick2 ? groups[pick].name : '', rows, df, dt, oa);
   syncCombos();
   if (curTab() === 'summary') saveState();
 }
@@ -3522,7 +3638,7 @@ function infoFor(type, name){
 }
 $('s_print').onclick = function(){
   var v = sView; if (!v) return;
-  var sub = 'Summary by ' + v.lbl + ': ' + (v.pick ? v.name : 'all ' + v.plural) + ' · Dates: ' + datesText(v.df, v.dt);
+  var sub = (v.pick ? 'Summary: ' + v.name : 'Summary by ' + v.lbl + (v.first ? ' (' + v.first + ')' : '')) + ' · Dates: ' + datesText(v.df, v.dt) + (v.st ? ' · ' + v.st.replace(/[.] $/, '') : '');
   var o = v.o, notes = [], lines = [];
   if (o.nf) notes.push(o.nf + ' trip' + (o.nf === 1 ? ' has' : 's have') + ' no freight entered; ' + (o.nf === 1 ? 'it is' : 'they are') + ' not in the Freight and Remaining totals.');
   if (v.oa) notes.push('"Paid on account" is money received without choosing a trip, dated in these dates.');
@@ -3547,14 +3663,14 @@ $('s_print').onclick = function(){
     if (v.oa) lines = [['Remaining on trips', o.r], ['Less: paid on account', -v.oa], ['Net remaining', o.r - v.oa]];
     var min = num('s_min');
     if (min && (v.by === 'party' || v.by === 'transporter')) notes.push('"Only trips pending above ₹' + inr(min) + '" is used for the WhatsApp reminder and statement, not for this list.');
-    printPdf($('s_print'), $('s_printOut'), { title: 'Summary – ' + v.name, subtitle: sub, info: infoFor(v.by, v.name),
+    printPdf($('s_print'), $('s_printOut'), { title: 'Summary – ' + v.name, subtitle: sub, info: infoFor(v.by, v.infoName || v.name),
       head: cols.map(function(c){ return c[0]; }),
       rows: v.rows.map(function(t){ return cols.map(function(c){ return c[1](t); }); }),
       foot: cols.map(function(c, i){ return i === 0 ? 'Total (' + o.n + ' trip' + (o.n === 1 ? '' : 's') + ')' : (c[2] && c[2] in tots ? tots[c[2]] : ''); }),
       numCols: numCols, lines: lines, notes: notes });
   } else {
     var isP = v.by === 'party';
-    printPdf($('s_print'), $('s_printOut'), { title: 'Summary by ' + v.lbl, subtitle: sub,
+    printPdf($('s_print'), $('s_printOut'), { title: 'Summary by ' + v.lbl + (v.first ? ' – ' + v.first : ''), subtitle: sub,
       head: [v.lbl, 'Trips', 'Weight (qtl)', 'Freight', 'Advance', 'Paid', 'Party ded.', 'Remaining', 'Freight not entered']
         .concat(isP ? ['Paid on account', 'Net remaining', 'Phone', 'Days pending'] : []),
       rows: v.groups.map(function(g){ return [g.name, g.o.n, g.o.w, g.o.f, g.o.a, g.o.p, g.o.e, g.o.r, g.o.nf]
@@ -3763,7 +3879,7 @@ function showStatement(){
 /* ---------- unsaved trip / payment kept on this phone ----------
    What is typed in New trip or Payment is kept in the phone's browser until it is saved, so Refresh,
    a browser reload or an accidental pull-down does not lose it. Cleared after a successful save. */
-var TRIP_F = ['t_date','t_vehicle','t_driver','t_driver2','t_driver3','t_from','t_to','t_transporter','t_party','t_commodity','t_weight','t_rate','t_fixed','t_advance','t_via','t_phone','t_notes'];
+var TRIP_F = ['t_date','t_vehicle','t_driver','t_driver2','t_driver3','t_from','t_to','t_transporter','t_party','t_commodity','t_weight','t_rate','t_fixed','t_advance','t_ded','t_via','t_phone','t_notes'];
 var PAY_F = ['p_date','p_party','p_trip','p_amount','p_expense','p_ref','p_notes'];
 var DKEY = 'tt_draft_', draftOff = false;
 function saveDraft(kind){
@@ -3794,7 +3910,7 @@ function draftNote(kind, on){
 }
 function findPay(id){
   var hit = null;
-  D.trips.forEach(function(t){ (t.pays || []).forEach(function(p){ if (p.id === id) hit = p; }); });
+  D.trips.forEach(function(t){ (t.pays || []).forEach(function(p){ if (id && p.id === id) hit = p; }); });
   (D.onacc || []).forEach(function(p){ if (!hit && p.id === id) hit = { id: p.id, date: p.date, party: p.party, tripId: '', amount: p.amount, expense: p.expense, mode: p.mode, ref: p.ref, notes: '' }; });
   return hit;
 }
@@ -4298,7 +4414,7 @@ $('whoSave').onclick = function(){
 };
 $('whoSel').addEventListener('change', pinBox);
 ['t_party','t_vehicle','t_driver','t_driver2','t_driver3','t_transporter','p_party','whoSel'].forEach(function(i){ makeCombo(i, false); });
-['s_which','l_which'].forEach(function(i){ makeCombo(i, true); });
+['s_which','s_which2','l_which'].forEach(function(i){ makeCombo(i, true); });
 showWho();
 ['party','vehicle','driver','transporter'].concat(D.staffDef ? ['staff'] : []).forEach(buildMaster);
 ['party','vehicle','driver','transporter'].concat(D.staffDef ? ['staff'] : []).forEach(refreshType);
@@ -4310,6 +4426,9 @@ document.querySelectorAll('input,select,textarea').forEach(function(e){ e.addEve
   var q = D.qs || {};
   if (D.start === 'summary') {
     if (SBY.some(function(x){ return x[0] === q.by; })) sBy = q.by;
+    if (q.by2 !== sBy && SBY.some(function(x){ return x[0] === q.by2; })) sBy2 = q.by2;
+    sPick2Init = q.which2 || '';
+    if (SST.some(function(x){ return x[0] === q.st; })) sSt = q.st;
     if ('from' in q) $('s_from').value = q.from;
     if ('to' in q) $('s_to').value = q.to;
     if (q.min) $('s_min').value = q.min;
