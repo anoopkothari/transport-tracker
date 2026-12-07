@@ -1,7 +1,7 @@
 /****************************************************************
  * TRANSPORT FREIGHT TRACKER — Mobile forms + Google Sheets
  *
- * VERSION: v3.17 (06-Dec-2026)
+ * VERSION: v3.18 (07-Dec-2026)
  * To check which version is running:
  *   - Sheet:  🚚 Transport menu → "Code version …" (last item)
  *   - Phone forms: shown at the top, next to the business name
@@ -10,6 +10,8 @@
  *   keep showing the old version).
  *
  * VERSION HISTORY
+ *   v3.18 07-Dec-2026  Summary trip rows show weight × rate, freight,
+ *                      advance, paid and party deduction
  *   v3.17 06-Dec-2026  Payment: trips picked by date, vehicle and route,
  *                      with weight × rate and freight (not trip number); New trip: Deduction by party
  *                      after Advance (counted like a party deduction on
@@ -153,7 +155,7 @@ const CONFIG = {
   DOC_EXPIRY_ALERT_DAYS: 30   // insurance / permit / licence alerts
 };
 
-const CODE_VERSION = 'v3.17';   // change this line together with VERSION at the top
+const CODE_VERSION = 'v3.18';   // change this line together with VERSION at the top
 
 const CUR = '₹#,##0;-₹#,##0';
 const DATE_F = 'dd-mmm-yyyy';
@@ -3579,6 +3581,9 @@ function renderSummary(){
       var used = [sBy, sBy2], main = used.indexOf('vehicle') < 0 ? t.vehicle : used.indexOf('party') < 0 ? t.party : t.driver;
       var extra = [used.indexOf('party') < 0 && main !== t.party ? t.party : '', used.indexOf('driver') < 0 && main !== t.driver ? t.driver : ''].filter(Boolean).join(' · ');
       var l = el('div'); l.appendChild(el('b', '', fmtShort(t.date) + ' · ' + main)); l.appendChild(el('small', '', t.from + ' → ' + t.to + (extra ? ' · ' + extra : '')));
+      var money = [tripRate(t), t.freight !== '' ? 'freight ₹' + inr(t.freight) : '', +t.advance ? 'adv ₹' + inr(t.advance) : '',
+        t.paid ? 'paid ₹' + inr(t.paid) : '', t.expense ? 'party ded. ₹' + inr(t.expense) : ''].filter(Boolean).join(' · ');
+      if (money) l.appendChild(el('small', '', money));
       var rt = el('div', 'r'); rt.appendChild(el('b', '', t.freight === '' ? '–' : '₹' + inr(t.remaining))); rt.appendChild(el('small', '', t.status === 'Freight not entered' ? 'freight not entered' : t.status === 'Cleared' ? 'cleared' : 'remaining'));
       r.appendChild(l); r.appendChild(rt);
       r.onclick = function(){
