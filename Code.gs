@@ -11,7 +11,10 @@
  *
  * VERSION HISTORY
  *   v3.18 07-Dec-2026  Summary trip rows show weight × rate, freight,
- *                      advance, paid and party deduction
+ *                      advance, paid and party deduction, in every view
+ *                      (with Then by, each group's trips listed under it);
+ *                      Trip list cards headed by date · vehicle; Expense and
+ *                      driver account name trips by date and route
  *   v3.17 06-Dec-2026  Payment: trips picked by date, vehicle and route,
  *                      with weight × rate and freight (not trip number); New trip: Deduction by party
  *                      after Advance (counted like a party deduction on
@@ -2030,6 +2033,7 @@ textarea{height:64px}
 .tpick{border:1px solid #c8ccd2;border-radius:8px;overflow:hidden}.tpick.bad{border-color:#c62828;background:#fff5f5}
 .tpick .o{padding:8px 10px;font-size:14px;border-bottom:1px solid #eee;cursor:pointer}.tpick .o:last-child{border-bottom:0}
 .tpick small{display:block;color:#666;font-size:12px}.tpick .pill{float:right;margin-left:6px}.tpick .o.lnk2{color:#1f4e78;font-size:13px}
+.srow.gh{background:#f1f6fb;border-radius:8px;padding-left:8px;padding-right:8px;margin-top:6px}.srow.in{padding-left:12px}
 .tpsel{display:flex;justify-content:space-between;align-items:center;gap:8px;height:auto;min-height:42px}.tpsel .more{font-weight:400}
 .pnav{display:flex;align-items:center;justify-content:space-between;gap:8px}.pnav button{width:44px;height:38px;border:1px solid #c8ccd2;border-radius:8px;background:#fff;font-size:18px;color:#1f4e78}.pnav button:disabled{opacity:.35}.pnav b{font-size:16px}
 .psum .sumrow{font-size:14px;padding:4px 0}.psum .sumrow.tot{font-size:16px;color:#111}
@@ -2659,6 +2663,14 @@ function tripRate(t){
   var w = t.weight !== '' && t.weight != null, r = t.rate !== '' && t.rate != null;
   return w && r ? qty(t.weight) + ' qtl × ₹' + qty(t.rate) : w ? qty(t.weight) + ' qtl · rate not entered' : r ? 'rate ₹' + qty(t.rate) + '/qtl' : '';
 }
+// Money line of a trip: weight × rate, freight, advance, paid, party deduction (only what is entered).
+function tripMoney(t){
+  return [tripRate(t), t.freight !== '' ? 'freight ₹' + inr(t.freight) : '', +t.advance ? 'adv ₹' + inr(t.advance) : '',
+    t.paid ? 'paid ₹' + inr(t.paid) : '', t.expense ? 'party ded. ₹' + inr(t.expense) : ''].filter(Boolean).join(' · ');
+}
+// A trip named by its date and route instead of the trip number.
+function tripRoute(id){ var t = findTrip(id); return t ? t.from + ' → ' + t.to : id; }
+function tripShortLbl(id){ var t = findTrip(id); return t ? fmtShort(t.date) + ' ' + t.from + ' → ' + t.to : id; }
 function tripLbl(t){ return fmtShort(t.date) + ' · ' + (t.vehicle || '–') + ' · ' + (t.from || '') + ' → ' + (t.to || ''); }
 function payTripPick(){
   var s = $('p_trip'), box = $('p_tripPick'), v = s.value, party = $('p_party').value;
@@ -2921,12 +2933,12 @@ function freightPanel(t){
 function card(t){
   var c = el('div', 'trip'); c.id = 'trip_' + t.id;
   var l1 = el('div', 'l1');
-  l1.appendChild(el('b', '', t.id + ' · ' + fmtDate(t.date)));
+  l1.appendChild(el('b', '', fmtDate(t.date) + ' · ' + (t.vehicle || '–')));
   l1.appendChild(el('span', 'pill ' + (t.status === 'Due' ? 'due' : t.status === 'Cleared' ? 'ok' : 'inc'), t.status));
   c.appendChild(l1);
   c.appendChild(el('div', '', t.party));
-  c.appendChild(el('div', 'sub', t.from + (t.via ? ' → ' + t.via : '') + ' → ' + t.to + ' · ' + t.vehicle + ' · ' + t.driver + (t.transporter && t.transporter !== 'Self / Own vehicle' ? ' · ' + t.transporter : '')));
-  c.appendChild(el('div', 'amts', 'Freight ' + money(t.freight) + ' · Adv ' + money(t.advance === '' ? 0 : t.advance) + ' · Paid ₹' + inr(t.paid) + ' · Party ded. ₹' + inr(t.expense)));
+  c.appendChild(el('div', 'sub', t.from + (t.via ? ' → ' + t.via : '') + ' → ' + t.to + ' · ' + t.driver + (t.transporter && t.transporter !== 'Self / Own vehicle' ? ' · ' + t.transporter : '') + ' · ' + t.id));
+  c.appendChild(el('div', 'amts', (tripRate(t) ? tripRate(t) + ' · ' : '') + 'Freight ' + money(t.freight) + ' · Adv ' + money(t.advance === '' ? 0 : t.advance) + ' · Paid ₹' + inr(t.paid) + ' · Party ded. ₹' + inr(t.expense)));
   c.appendChild(el('div', 'rem', 'Remaining ' + (t.freight === '' ? '– (freight not entered)' : '₹' + inr(t.remaining))));
   var tc = 0, ta = 0, tb = {};
   tripExp(t.id).forEach(function(e){ if (isAdv(e)) ta += e.amt; else if (!isDrvMoney(e)) { tc += e.amt; var k = shortType(e.type); tb[k] = (tb[k] || 0) + e.amt; } });
@@ -3564,34 +3576,40 @@ function renderSummary(){
   var lgLbl = listBy ? SBY.filter(function(x){ return x[0] === listBy; })[0][1] : lbl;
   var listGroups = listBy ? LG.order.map(function(kk){ var to = tot(LG.g[kk].trips), a = listBy === 'party' ? oaFor(kk) : 0; return { k: kk, name: LG.g[kk].name, trips: LG.g[kk].trips, g: LG.g[kk], o: to, oa: a, net: to.r - a }; })
     .sort(function(a, b){ return b.net - a.net || b.o.f - a.o.f; }) : [];
+  function tripRow(t, cls){
+    var r = el('div', 'srow' + (cls ? ' ' + cls : ''));
+    var used = [sBy, sBy2], main = used.indexOf('vehicle') < 0 ? t.vehicle : used.indexOf('party') < 0 ? t.party : t.driver;
+    var extra = [used.indexOf('party') < 0 && main !== t.party ? t.party : '', used.indexOf('driver') < 0 && main !== t.driver ? t.driver : ''].filter(Boolean).join(' · ');
+    var l = el('div'); l.appendChild(el('b', '', fmtShort(t.date) + ' · ' + main)); l.appendChild(el('small', '', t.from + ' → ' + t.to + (extra ? ' · ' + extra : '')));
+    var money = tripMoney(t);
+    if (money) l.appendChild(el('small', '', money));
+    var rt = el('div', 'r'); rt.appendChild(el('b', '', t.freight === '' ? '–' : '₹' + inr(t.remaining))); rt.appendChild(el('small', '', t.status === 'Freight not entered' ? 'freight not entered' : t.status === 'Cleared' ? 'cleared' : 'remaining'));
+    r.appendChild(l); r.appendChild(rt);
+    r.onclick = function(){
+      listFilter = 'All'; $('l_from').value = ''; $('l_to').value = ''; $('l_q').value = t.id; $('l_which').value = '';
+      openId = t.id; go('trips', true);
+    };
+    box.appendChild(r);
+  }
+  function grpMoney(o){
+    return [o.n + ' trip' + (o.n === 1 ? '' : 's'), o.w ? qty(o.w) + ' qtl' : '', 'freight ₹' + inr(o.f), o.a ? 'adv ₹' + inr(o.a) : '',
+      o.p ? 'paid ₹' + inr(o.p) : '', o.e ? 'party ded. ₹' + inr(o.e) : '', o.nf ? o.nf + ' without freight' : ''].filter(Boolean).join(' · ');
+  }
   if (listBy) {
-    $('s_listTitle').textContent = listGroups.length ? 'By ' + lgLbl.toLowerCase() + ' (tap one for its trips)' : 'No trips for these choices.';
+    $('s_listTitle').textContent = !listGroups.length ? 'No trips for these choices.' :
+      pick ? 'Trips of ' + groups[pick].name + ' by ' + lgLbl.toLowerCase() + ' (tap a ' + lgLbl.toLowerCase() + ' to see only its trips)' : 'By ' + lgLbl.toLowerCase() + ' (tap one for its trips)';
     listGroups.forEach(function(x){
-        var r = el('div', 'srow');
-        var l = el('div'); l.appendChild(el('b', '', x.g.name)); l.appendChild(el('small', '', x.o.n + ' trip' + (x.o.n === 1 ? '' : 's') + ' · freight ₹' + inr(x.o.f)));
+        var r = el('div', 'srow' + (pick ? ' gh' : ''));
+        var l = el('div'); l.appendChild(el('b', '', x.g.name)); l.appendChild(el('small', '', grpMoney(x.o)));
         var rt = el('div', 'r'); rt.appendChild(el('b', '', '₹' + inr(x.net))); rt.appendChild(el('small', '', x.oa ? 'after ₹' + inr(x.oa) + ' on account' : 'remaining'));
         r.appendChild(l); r.appendChild(rt);
         r.onclick = function(){ if (listBy === sBy) $('s_which').value = x.k; else $('s_which2').value = x.k; renderSummary(); window.scrollTo(0, 0); };
         box.appendChild(r);
+        if (pick) x.trips.slice().sort(function(a, b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; }).forEach(function(t){ tripRow(t, 'in'); });
       });
   } else {
     $('s_listTitle').textContent = rows.length ? 'Trips of ' + groups[pick].name + (pick2 ? ' · ' + G2.g[pick2].name : '') + ' (tap to open in Trip list)' : 'No trips for these choices.';
-    rows.forEach(function(t){
-      var r = el('div', 'srow');
-      var used = [sBy, sBy2], main = used.indexOf('vehicle') < 0 ? t.vehicle : used.indexOf('party') < 0 ? t.party : t.driver;
-      var extra = [used.indexOf('party') < 0 && main !== t.party ? t.party : '', used.indexOf('driver') < 0 && main !== t.driver ? t.driver : ''].filter(Boolean).join(' · ');
-      var l = el('div'); l.appendChild(el('b', '', fmtShort(t.date) + ' · ' + main)); l.appendChild(el('small', '', t.from + ' → ' + t.to + (extra ? ' · ' + extra : '')));
-      var money = [tripRate(t), t.freight !== '' ? 'freight ₹' + inr(t.freight) : '', +t.advance ? 'adv ₹' + inr(t.advance) : '',
-        t.paid ? 'paid ₹' + inr(t.paid) : '', t.expense ? 'party ded. ₹' + inr(t.expense) : ''].filter(Boolean).join(' · ');
-      if (money) l.appendChild(el('small', '', money));
-      var rt = el('div', 'r'); rt.appendChild(el('b', '', t.freight === '' ? '–' : '₹' + inr(t.remaining))); rt.appendChild(el('small', '', t.status === 'Freight not entered' ? 'freight not entered' : t.status === 'Cleared' ? 'cleared' : 'remaining'));
-      r.appendChild(l); r.appendChild(rt);
-      r.onclick = function(){
-        listFilter = 'All'; $('l_from').value = ''; $('l_to').value = ''; $('l_q').value = t.id; $('l_which').value = '';
-        openId = t.id; go('trips', true);
-      };
-      box.appendChild(r);
-    });
+    rows.forEach(function(t){ tripRow(t); });
   }
   var nm = [pick ? groups[pick].name : '', pick2 ? G2.g[pick2].name : ''].filter(Boolean).join(' · ');
   sView = { by: listBy || sBy, lbl: lgLbl, plural: sb[2], df: df, dt: dt, pick: !listBy, name: nm, rows: rows, o: o, oa: oa, multi: multi, st: stTxt,
@@ -3991,7 +4009,7 @@ function eTripOpts(pickLatest){
   var list = eTrips(), v = $('e_vehicle').value, s = $('e_trip'), keep = s.value;
   s.innerHTML = '';
   opt(s, '', !v ? 'Choose the vehicle first' : v === OFFICE ? 'Not for a trip' : 'Not for one trip (tyre, insurance…)');
-  list.forEach(function(t){ opt(s, t.id, t.id + ' · ' + fmtShort(t.date) + ' · ' + t.from + ' → ' + t.to + ' · ' + t.driver); });
+  list.forEach(function(t){ opt(s, t.id, fmtShort(t.date) + ' · ' + t.from + ' → ' + t.to + ' · ' + t.driver + (tripRate(t) ? ' · ' + tripRate(t) : '')); });
   if (pickLatest) s.value = list.length ? list[0].id : '';
   else { s.value = keep; if (keep && s.value !== keep) { opt(s, keep, keep); s.value = keep; } }
   $('e_tripHint').textContent = pickLatest && list.length ? 'The latest trip of ' + v + ' is picked for you. Change it if needed.' : '';
@@ -4162,7 +4180,7 @@ function expCard(e){
   var x = [];
   if (isAdv(e)) x.push(e.drv + ' · ' + (e.purpose === 'Personal' ? 'Personal (cut from salary)' : 'Trip cash'));
   if (sal) x.push(e.drv + (e.month ? ' · for ' + ymLabel(e.month) : ''));
-  if (e.trip) x.push('Trip ' + e.trip);
+  if (e.trip) x.push('Trip ' + tripShortLbl(e.trip));
   if (e.litres !== '' || e.km !== '') x.push((e.litres !== '' ? qty(e.litres) + ' L' : '') + (e.litres !== '' && e.km !== '' ? ' · ' : '') + (e.km !== '' ? inr(e.km) + ' km' : ''));
   if (e.notes) x.push(e.notes);
   if (x.length) c.appendChild(el('div', 'lsub', x.join(' · ')));
@@ -4286,9 +4304,9 @@ function drvAccount(r){
   if (o.bh) acRow(box, 'Bhatta ' + o.trips + ' trip' + (o.trips === 1 ? '' : 's') + ' × ₹' + inr(o.bh), '₹' + inr(o.bh * o.trips), '', 'plus');
   o.adj.forEach(function(e){ acRow(box, 'Adjustment · ' + (e.notes || ''), (e.amt < 0 ? '− ₹' : '+ ₹') + inr(Math.abs(e.amt)), '', e.amt < 0 ? 'minus' : 'plus'); });
   acRow(box, 'Advances given (' + o.adv.length + ')', '− ₹' + inr(o.A), '', 'minus');
-  o.adv.forEach(function(e){ acRow(box, (e.trip ? e.trip + ' · ' : '') + fmtShort(e.date) + ' · ' + (e.purpose === 'Personal' ? 'personal' : 'trip cash'), '₹' + inr(e.amt), 'sub2'); });
+  o.adv.forEach(function(e){ acRow(box, fmtShort(e.date) + (e.trip ? ' · ' + tripRoute(e.trip) : '') + ' · ' + (e.purpose === 'Personal' ? 'personal' : 'trip cash'), '₹' + inr(e.amt), 'sub2'); });
   acRow(box, 'Spent from advance on trips (' + o.spent.length + ')', '+ ₹' + inr(o.Sp), '', 'plus');
-  o.spent.forEach(function(e){ acRow(box, (e.trip ? e.trip + ' · ' : '') + fmtShort(e.date) + ' · ' + e.type, '₹' + inr(e.amt), 'sub2'); });
+  o.spent.forEach(function(e){ acRow(box, fmtShort(e.date) + (e.trip ? ' · ' + tripRoute(e.trip) : '') + ' · ' + e.type, '₹' + inr(e.amt), 'sub2'); });
   acRow(box, 'Salary paid (' + o.paid.length + ')', '− ₹' + inr(o.P), '', 'minus');
   o.paid.forEach(function(e){ acRow(box, e.id + ' · ' + fmtShort(e.date) + (e.paid ? ' · ' + e.paid : ''), '₹' + inr(e.amt), 'sub2'); });
   var bal = bf + o.bal;
